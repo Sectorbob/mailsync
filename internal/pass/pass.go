@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"net/http"
 	"slices"
 	"sort"
 	"strings"
@@ -132,7 +131,7 @@ func Run(c *Config, m Mode, printPlan bool) (Result, error) {
 	if n := len(st.Records); n > 20 && len(pView) < n/2 {
 		err := fmt.Errorf("the provider shows %d messages, %d were known: nothing done (check the provider, then run again)", len(pView), n)
 		notify(c, "mailsync stopped", err.Error())
-		return res, err
+		return res, notified{err}
 	}
 
 	// Decide, for every message either side or the state knows.
@@ -228,7 +227,7 @@ func Run(c *Config, m Mode, printPlan bool) (Result, error) {
 					if serr := st.Save(c.DataDir); serr != nil {
 						log.Printf("state: %v", serr)
 					}
-					return res, err
+					return res, notified{err}
 				}
 				ok = false
 				break // the rest of this message waits for the next pass
@@ -382,30 +381,3 @@ func describe(a engine.Action) string {
 }
 
 // notify posts to the ntfy topic, if one is configured; failures are only logged.
-func notify(c *Config, title, msg string) {
-	if c.Ntfy == nil || c.Ntfy.URL == "" {
-		return
-	}
-	req, err := http.NewRequest(http.MethodPost, c.Ntfy.URL, strings.NewReader(msg))
-	if err != nil {
-		log.Printf("ntfy: %v", err)
-		return
-	}
-	req.Header.Set("Title", title)
-	req.Header.Set("Priority", "high")
-	if c.Ntfy.TokenFile != "" {
-		if tok, err := password(c.Ntfy.TokenFile); err == nil {
-			req.Header.Set("Authorization", "Bearer "+tok)
-		}
-	}
-	cl := &http.Client{Timeout: 15 * time.Second}
-	resp, err := cl.Do(req)
-	if err != nil {
-		log.Printf("ntfy: %v", err)
-		return
-	}
-	resp.Body.Close()
-	if resp.StatusCode/100 != 2 {
-		log.Printf("ntfy: %s", resp.Status)
-	}
-}

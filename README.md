@@ -42,6 +42,11 @@ they last agreed on (the state):
   encrypted (Content-Type `multipart/encrypted`). Stalwart stores plain text when an account's key
   can't be used, saying so only in its log; mailsync then deletes that copy (the original is
   still at the provider), stops, and says so (ntfy).
+- **Alerts** (ntfy, optional: `"ntfy"` in the config): a tripped breaker, a stop (the sanity
+  check, an unencrypted copy), and three failed passes in a row (a server down, a login refused).
+  The same alert isn't repeated for 6 hours while its cause lasts. After any alert, the next
+  clean pass says "working again". `mailsync notify-test` checks the topic. Posts honour
+  `HTTPS_PROXY`.
 - State is written atomically; a failed action leaves that message's state as it was, so the
   next pass tries again.
 
@@ -54,6 +59,7 @@ mailsync [-config FILE] run                     a pass every interval (the conta
 mailsync [-config FILE] approve N               let the next pass make up to N provider changes
 mailsync [-config FILE] undo -since D [-dry]    reverse provider changes made in the last D
 mailsync [-config FILE] journal [-since D]      list provider changes made
+mailsync [-config FILE] notify-test             send a test alert to the ntfy topic
 mailsync version
 ```
 

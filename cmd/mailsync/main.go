@@ -8,6 +8,7 @@
 //	mailsync [-config FILE] approve N         let the next pass make up to N provider changes
 //	mailsync [-config FILE] undo -since D [-dry]   reverse provider changes made in the last D
 //	mailsync [-config FILE] journal [-since D]     list provider changes made
+//	mailsync [-config FILE] notify-test       send a test alert to the ntfy topic
 //	mailsync version
 package main
 
@@ -27,11 +28,14 @@ import (
 
 var version = "dev"
 
+// failAfter failed passes in a row (without an alert of their own) send one alert.
+const failAfter = 3
+
 func main() {
 	log.SetFlags(log.LstdFlags | log.LUTC)
 	config := flag.String("config", "/config/mailsync.json", "configuration file")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: mailsync [-config FILE] plan|once|run|approve N|undo -since D|journal|version")
+		fmt.Fprintln(os.Stderr, "usage: mailsync [-config FILE] plan|once|run|approve N|undo -since D|journal|notify-test|version")
 	}
 	flag.Parse()
 	if flag.NArg() < 1 {
@@ -69,12 +73,29 @@ func main() {
 		log.Printf("mailsync %s: mode %s, every %s", version, c.Mode, every)
 		stop := make(chan os.Signal, 1)
 		signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+		failing := 0 // passes in a row that failed without an alert of their own
 		for {
 			res, err := pass.Run(c, c.Mode, false)
 			if err != nil {
 				log.Printf("pass: %v", err)
+			} else {
+				log.Print(res)
 			}
-			log.Print(res)
+			switch {
+			case err != nil && !pass.Notified(err):
+				// Bridge or Stalwart down, a login refused: alert once it has lasted a while
+				if failing++; failing == failAfter {
+					pass.Notify(c, "mailsync failing", fmt.Sprintf("%d passes in a row failed (%s): %v", failing, time.Duration(failing)*every, err))
+				}
+			case err == nil && !res.BreakerTripped:
+				failing = 0
+				if pass.Alerted() {
+					if serr := pass.Send(c, "mailsync working again", res.String(), "default"); serr != nil {
+						log.Printf("ntfy: %v", serr)
+					}
+					pass.Clear()
+				}
+			}
 			select {
 			case <-stop:
 				log.Print("stopping")
@@ -82,6 +103,14 @@ func main() {
 			case <-time.After(every):
 			}
 		}
+	case "notify-test":
+		if c.Ntfy == nil || c.Ntfy.URL == "" {
+			log.Fatal("no ntfy topic in the config")
+		}
+		if err := pass.Send(c, "mailsync: test", "A test alert from mailsync "+version+": alerts reach you.", "default"); err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println("sent: check your phone")
 	case "approve":
 		if len(args) != 1 {
 			log.Fatal("approve N: the number of provider changes to allow in the next pass")
