@@ -43,3 +43,16 @@ func TestNotifyRepeatAndClear(t *testing.T) {
 		t.Fatal("Notified")
 	}
 }
+
+func TestNameInTitle(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { got = r.Header.Get("Title") }))
+	defer srv.Close()
+	c := &Config{Name: "gmail", Ntfy: &Ntfy{URL: srv.URL}}
+	if err := Send(c, "mailsync failing", "x", "high"); err != nil {
+		t.Fatal(err)
+	}
+	if got != "mailsync (gmail) failing" {
+		t.Fatalf("title %q", got)
+	}
+}

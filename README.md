@@ -65,7 +65,8 @@ they last agreed on (the state):
 
 ## Other providers (Gmail)
 
-One mailsync per provider account, each with its own config, `data_dir` and `home_prefix`.
+One mailsync per provider account, each with its own config, `data_dir` and `home_prefix`, and
+a `"name"` (e.g. `"gmail"`), which its alerts' titles carry: "mailsync (gmail) failing".
 For a provider on the internet, and one whose messages carry no ID of the provider's own:
 
 - **`"tls": true`**: implicit TLS (port 993), checked against the system's CAs.

@@ -1,4 +1,5 @@
 {
+  "name": "gmail",
   "provider": {"addr": "imap.gmail.com:993", "tls": true, "user_file": "/secrets/gmail-user", "password_file": "/secrets/gmail-password"},
   "home": {"addr": "home-mail:1143", "user": "you@example.org", "password_file": "/secrets/stalwart-sync", "requests_per_minute": 800},
   "id_header": "Message-ID",

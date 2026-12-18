@@ -74,6 +74,9 @@ func Send(c *Config, title, msg, priority string) error {
 	if err != nil {
 		return err
 	}
+	if c.Name != "" { // "mailsync failing" -> "mailsync (gmail) failing": which one, when several run
+		title = strings.Replace(title, "mailsync", "mailsync ("+c.Name+")", 1)
+	}
 	req.Header.Set("Title", title)
 	req.Header.Set("Priority", priority)
 	req.Header.Set("Tags", "envelope")

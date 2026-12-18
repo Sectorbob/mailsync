@@ -35,6 +35,9 @@ type Server struct {
 
 // Config is mailsync's configuration file (JSON).
 type Config struct {
+	// Name, optional: which mailsync this is, in its alerts' titles ("mailsync (gmail) failing"),
+	// for when more than one runs (one per provider account).
+	Name          string   `json:"name,omitempty"`
 	Provider      Server   `json:"provider"`       // e.g. Proton Mail Bridge
 	Home          Server   `json:"home"`           // e.g. Stalwart
 	IDHeader      string   `json:"id_header"`      // the provider's message ID header: X-Pm-Internal-Id
