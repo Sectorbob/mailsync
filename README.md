@@ -26,7 +26,7 @@ they last agreed on (the state):
 | Read / starred / answered, on either side | Same flag on the other; both changed: the provider wins |
 | Only at home (no provider ID) | Nothing: never uploaded |
 | In two provider folders, or moved at home into a folder the provider lacks | Not changed at the provider; logged |
-| At the provider but in no synced folder (Proton: snoozed, scheduled, ...; seen in `all_folder`, "All Mail") | **Unplaced:** left alone on both sides, never taken for deleted; `plan` lists them (date, sender, subject, views) |
+| At the provider but in no synced folder (Proton: snoozed, scheduled, no location; seen in `all_folder`, "All Mail") | **Unplaced:** never taken for deleted; `plan` lists them (date, sender, subject, views). With `unplaced_home`, one never seen before is copied home into that folder, one way: nothing about it is ever changed at the provider, and at home it's yours to move or delete. If it gets a real folder at the provider, the home copy follows it there |
 
 ## Safety
 

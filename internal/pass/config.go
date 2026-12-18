@@ -40,10 +40,15 @@ type Config struct {
 	// the provider somewhere mailsync can't see (snoozed, scheduled, ...): left alone, never taken
 	// for deleted, listed by plan. It must be excluded too.
 	AllFolder string `json:"all_folder,omitempty"`
-	Mode      Mode   `json:"mode"`     // plan, pull or full
-	Interval  string `json:"interval"` // between passes (run), e.g. "5m"
-	Breaker   int    `json:"breaker"`  // most provider changes in one pass without approval
-	DataDir   string `json:"data_dir"` // state, journal, approval
+	// UnplacedHome, optional (needs AllFolder), is a home folder, under HomePrefix, that unplaced
+	// messages are copied into, one way: never changed at the provider; once copied, left alone
+	// at home (moved, flagged, deleted there as you like) for as long as they stay unplaced. If one
+	// gets a real folder at the provider, the home copy follows it there.
+	UnplacedHome string `json:"unplaced_home,omitempty"`
+	Mode         Mode   `json:"mode"`     // plan, pull or full
+	Interval     string `json:"interval"` // between passes (run), e.g. "5m"
+	Breaker      int    `json:"breaker"`  // most provider changes in one pass without approval
+	DataDir      string `json:"data_dir"` // state, journal, approval
 	// RequireEncrypted: every copy made at home must come back stored encrypted (Stalwart's PGP
 	// at rest: Content-Type multipart/encrypted). If one doesn't (an expired or missing key makes
 	// Stalwart store plain text, saying so only in its log), that copy is deleted, the pass stops
@@ -109,6 +114,9 @@ func (c *Config) check() error {
 		if _, err := path.Match(p, ""); err != nil {
 			return fmt.Errorf("config: exclude %q: %w", p, err)
 		}
+	}
+	if c.UnplacedHome != "" && (c.AllFolder == "" || strings.HasPrefix(c.UnplacedHome, "/") || strings.HasSuffix(c.UnplacedHome, "/")) {
+		return fmt.Errorf("config: unplaced_home %q needs all_folder, and a plain folder name", c.UnplacedHome)
 	}
 	if c.AllFolder != "" && !c.excluded(c.AllFolder) {
 		return fmt.Errorf("config: all_folder %q must be excluded too (it's never synced)", c.AllFolder)

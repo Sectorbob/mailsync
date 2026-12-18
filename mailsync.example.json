@@ -7,6 +7,7 @@
   "provider_trash": "Trash",
   "exclude": ["All Mail", "All Drafts", "All Sent", "All Scheduled", "Starred", "Labels", "Labels/*"],
   "all_folder": "All Mail",
+  "unplaced_home": "Unplaced",
   "mode": "plan",
   "interval": "5m",
   "breaker": 25,

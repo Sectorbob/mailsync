@@ -43,7 +43,7 @@ func (r Result) String() string {
 		s += fmt.Sprintf(" (+%d only at home)", r.HomeOnly)
 	}
 	if r.Unplaced > 0 {
-		s += fmt.Sprintf(" (+%d unplaced at the provider, left alone: see plan)", r.Unplaced)
+		s += fmt.Sprintf(" (+%d unplaced at the provider: see plan)", r.Unplaced)
 	}
 	if len(parts) > 0 {
 		s += "; " + strings.Join(parts, ", ")
@@ -112,10 +112,13 @@ func Run(c *Config, m Mode, printPlan bool) (Result, error) {
 	}
 	// Every message the provider has, from its all-mail view: those in no synced folder are
 	// unplaced (snoozed, scheduled, ...): still there, so never taken for deleted.
-	unplaced := map[string]uint32{} // ID -> UID in the all-mail view
+	unplaced := map[string]engine.Loc{} // ID -> where it is in the all-mail view
 	if c.AllFolder != "" {
 		if !slices.Contains(pAll, c.AllFolder) {
 			return res, fmt.Errorf("provider: no all_folder %q", c.AllFolder)
+		}
+		if c.UnplacedHome != "" && slices.Contains(pAll, c.UnplacedHome) {
+			return res, fmt.Errorf("provider: has a folder %q, the name of unplaced_home: choose another", c.UnplacedHome)
 		}
 		msgs, err := prov.Scan(c.AllFolder, c.IDHeader)
 		if err != nil {
@@ -123,7 +126,7 @@ func Run(c *Config, m Mode, printPlan bool) (Result, error) {
 		}
 		for _, m := range msgs {
 			if _, ok := pView[m.ID]; !ok && m.ID != "" {
-				unplaced[m.ID] = m.UID
+				unplaced[m.ID] = engine.Loc{Folder: c.AllFolder, UID: m.UID, Flags: m.Flags}
 			}
 		}
 		res.Unplaced = len(unplaced)
@@ -186,6 +189,26 @@ func Run(c *Config, m Mode, printPlan bool) (Result, error) {
 				res.ProviderPlanned++
 			}
 		}
+	}
+	// Unplaced, never seen before and not at home: copied into unplaced_home, one way. Its record
+	// says it's in the provider folder unplaced_home (which the provider doesn't have): if it gets a
+	// real folder there, that's a move at the provider, and the home copy follows. Unplaced and
+	// known (or at home already): nothing, whatever happens to it at home.
+	if c.UnplacedHome != "" {
+		for id, l := range unplaced {
+			if st.Records[id] != nil || len(hView[id]) > 0 {
+				continue
+			}
+			flags := slices.DeleteFunc(slices.Clone(l.Flags), func(f string) bool { return !slices.Contains(engine.SyncedFlags, f) })
+			slices.Sort(flags)
+			decisions[id] = engine.Decision{
+				Actions: []engine.Action{{Kind: engine.CopyHome, ID: id, From: c.AllFolder, UID: l.UID, To: c.UnplacedHome, Add: flags,
+					Reason: "unplaced at the provider: copied one way"}},
+				Record: &engine.Record{Folders: []string{c.UnplacedHome}, Flags: flags},
+			}
+			sorted = append(sorted, id)
+		}
+		sort.Strings(sorted)
 	}
 
 	if m == Plan {
@@ -415,7 +438,7 @@ func describe(a engine.Action) string {
 
 // printUnplaced lists the unplaced messages (date, sender, subject) and which excluded views
 // (labels, starred, ...) they're in, for the plan command: to see what they are.
-func printUnplaced(c *Config, prov *imapx.Conn, pAll []string, unplaced map[string]uint32) error {
+func printUnplaced(c *Config, prov *imapx.Conn, pAll []string, unplaced map[string]engine.Loc) error {
 	views := map[string][]string{}
 	for _, f := range pAll {
 		if f == c.AllFolder || !c.excluded(f) {
@@ -432,8 +455,8 @@ func printUnplaced(c *Config, prov *imapx.Conn, pAll []string, unplaced map[stri
 		}
 	}
 	uids := make([]uint32, 0, len(unplaced))
-	for _, u := range unplaced {
-		uids = append(uids, u)
+	for _, l := range unplaced {
+		uids = append(uids, l.UID)
 	}
 	hs, err := prov.Headers(c.AllFolder, uids, "Date", "From", "Subject")
 	if err != nil {
@@ -444,8 +467,8 @@ func printUnplaced(c *Config, prov *imapx.Conn, pAll []string, unplaced map[stri
 		line string
 	}
 	rows := make([]row, 0, len(unplaced))
-	for id, u := range unplaced {
-		h := hs[u]
+	for id, l := range unplaced {
+		h := hs[l.UID]
 		when, _ := mail.ParseDate(h.Get("Date"))
 		in := "no other view"
 		if v := views[id]; len(v) > 0 {
