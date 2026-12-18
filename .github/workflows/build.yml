@@ -98,6 +98,11 @@ jobs:
           image="ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr 'A-Z' 'a-z')"
           docker buildx imagetools create -t "$image:$MAILSYNC_VERSION" \
             $(for d in digests/*; do printf '%s@sha256:%s ' "$image" "${d#digests/}"; done)
-          docker buildx imagetools inspect "$image:$MAILSYNC_VERSION"
+          # The registry can take a moment to show the new tag: ask again, for up to a minute.
+          for i in $(seq 12); do
+            docker buildx imagetools inspect "$image:$MAILSYNC_VERSION" && break
+            [ "$i" -lt 12 ] || exit 1
+            sleep 5
+          done
           echo "### $image:$MAILSYNC_VERSION" >> "$GITHUB_STEP_SUMMARY"
           docker buildx imagetools inspect "$image:$MAILSYNC_VERSION" --format '{{json .Manifest.Digest}}' >> "$GITHUB_STEP_SUMMARY"

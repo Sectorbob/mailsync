@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/mail"
 	"slices"
 	"sort"
@@ -21,6 +22,8 @@ type Result struct {
 	Provider, Home  int // messages seen on each side
 	HomeOnly        int // at home without an ID: never synced
 	Unplaced        int // at the provider (all_folder) but in no synced folder: left alone
+	NoID            int // at the provider without an ID (without_id skip): left alone
+	Duplicates      int // IDs two different provider messages share: left alone on both sides
 	Actions         map[engine.Kind]int
 	ProviderHeld    int // provider changes held back (pull mode, the breaker)
 	Failed          int
@@ -44,6 +47,12 @@ func (r Result) String() string {
 	}
 	if r.Unplaced > 0 {
 		s += fmt.Sprintf(" (+%d unplaced at the provider: see plan)", r.Unplaced)
+	}
+	if r.NoID > 0 {
+		s += fmt.Sprintf(" (+%d without an ID at the provider, left alone)", r.NoID)
+	}
+	if r.Duplicates > 0 {
+		s += fmt.Sprintf(" (+%d IDs shared by different messages, left alone: see plan)", r.Duplicates)
 	}
 	if len(parts) > 0 {
 		s += "; " + strings.Join(parts, ", ")
@@ -76,12 +85,20 @@ func Run(c *Config, m Mode, printPlan bool) (Result, error) {
 		return res, err
 	}
 
-	prov, err := imapx.Dial("provider", c.Provider.Addr, c.Provider.User, ppw, c.Provider.RequestsPerMinute)
+	puser, err := c.Provider.login()
+	if err != nil {
+		return res, err
+	}
+	huser, err := c.Home.login()
+	if err != nil {
+		return res, err
+	}
+	prov, err := imapx.Dial("provider", c.Provider.Addr, puser, ppw, c.Provider.RequestsPerMinute, c.Provider.TLS)
 	if err != nil {
 		return res, err
 	}
 	defer prov.Close()
-	home, err := imapx.Dial("home", c.Home.Addr, c.Home.User, hpw, c.Home.RequestsPerMinute)
+	home, err := imapx.Dial("home", c.Home.Addr, huser, hpw, c.Home.RequestsPerMinute, c.Home.TLS)
 	if err != nil {
 		return res, err
 	}
@@ -96,17 +113,39 @@ func Run(c *Config, m Mode, printPlan bool) (Result, error) {
 	if !slices.Contains(pFolders, c.ProviderTrash) {
 		return res, fmt.Errorf("provider: no trash folder %q", c.ProviderTrash)
 	}
+	if err := c.checkNames(pFolders); err != nil {
+		return res, err
+	}
 	pView := map[string][]engine.Loc{}
+	// dups: IDs that two different provider messages share (one folder holding the ID twice, or
+	// the all-mail view). Merging them would keep one and lose the other at home: left alone.
+	dups := map[string][]string{}   // ID -> where it was seen twice
+	dated := map[string]time.Time{} // ID -> its earliest arrival at the provider: copies go oldest first
+	seen := func(id string, when time.Time) {
+		if d, ok := dated[id]; !ok || when.Before(d) {
+			dated[id] = when
+		}
+	}
 	for _, f := range pFolders {
 		msgs, err := prov.Scan(f, c.IDHeader)
 		if err != nil {
 			return res, err
 		}
+		here := map[string]bool{}
 		for _, m := range msgs {
 			if m.ID == "" {
-				return res, fmt.Errorf("provider: %q uid %d has no %s header", f, m.UID, c.IDHeader)
+				if c.WithoutID != "skip" {
+					return res, fmt.Errorf("provider: %q uid %d has no %s header", f, m.UID, c.IDHeader)
+				}
+				res.NoID++
+				continue
 			}
+			if here[m.ID] {
+				dups[m.ID] = append(dups[m.ID], f)
+			}
+			here[m.ID] = true
 			pView[m.ID] = append(pView[m.ID], engine.Loc{Folder: f, UID: m.UID, Flags: m.Flags})
+			seen(m.ID, m.Date)
 			res.Provider++
 		}
 	}
@@ -117,27 +156,42 @@ func Run(c *Config, m Mode, printPlan bool) (Result, error) {
 		if !slices.Contains(pAll, c.AllFolder) {
 			return res, fmt.Errorf("provider: no all_folder %q", c.AllFolder)
 		}
-		if c.UnplacedHome != "" && slices.Contains(pAll, c.UnplacedHome) {
+		if c.UnplacedHome != "" && slices.Contains(pFolders, c.UnplacedHome) {
 			return res, fmt.Errorf("provider: has a folder %q, the name of unplaced_home: choose another", c.UnplacedHome)
 		}
 		msgs, err := prov.Scan(c.AllFolder, c.IDHeader)
 		if err != nil {
 			return res, err
 		}
+		inAll := map[string]bool{}
 		for _, m := range msgs {
-			if _, ok := pView[m.ID]; !ok && m.ID != "" {
+			if m.ID == "" {
+				continue
+			}
+			if inAll[m.ID] {
+				dups[m.ID] = append(dups[m.ID], c.AllFolder)
+			}
+			inAll[m.ID] = true
+			seen(m.ID, m.Date)
+			if _, ok := pView[m.ID]; !ok {
 				unplaced[m.ID] = engine.Loc{Folder: c.AllFolder, UID: m.UID, Flags: m.Flags}
 			}
 		}
-		res.Unplaced = len(unplaced)
 	}
+	for id := range dups {
+		res.Provider -= len(pView[id])
+		delete(pView, id)
+		delete(unplaced, id)
+	}
+	res.Duplicates = len(dups)
+	res.Unplaced = len(unplaced)
 	hFolders, err := home.Folders(c.HomePrefix + "*")
 	if err != nil {
 		return res, err
 	}
 	hView := map[string][]engine.Loc{}
 	for _, hf := range hFolders {
-		f := strings.TrimPrefix(hf, c.HomePrefix)
+		f := c.providerName(strings.TrimPrefix(hf, c.HomePrefix))
 		msgs, err := home.Scan(hf, c.IDHeader)
 		if err != nil {
 			return res, err
@@ -176,9 +230,20 @@ func Run(c *Config, m Mode, printPlan bool) (Result, error) {
 		if _, ok := unplaced[id]; ok {
 			continue // where it is at the provider is unknown: nothing to decide; its record stays
 		}
+		if _, ok := dups[id]; ok {
+			continue // two messages, one ID: left alone on both sides; its record stays
+		}
 		sorted = append(sorted, id)
 	}
-	sort.Strings(sorted)
+	byDate := func() { // oldest first, so a mailbox's first copy is stored in date order
+		slices.SortFunc(sorted, func(a, b string) int {
+			if c := dated[a].Compare(dated[b]); c != 0 {
+				return c
+			}
+			return strings.Compare(a, b)
+		})
+	}
+	byDate()
 	o := engine.Options{ProviderTrash: c.ProviderTrash, ProviderHas: func(f string) bool { return slices.Contains(pFolders, f) }}
 	decisions := map[string]engine.Decision{}
 	for _, id := range sorted {
@@ -236,7 +301,7 @@ func Run(c *Config, m Mode, printPlan bool) (Result, error) {
 			}
 			sorted = append(sorted, id)
 		}
-		sort.Strings(sorted)
+		byDate()
 	}
 
 	if m == Plan {
@@ -251,6 +316,13 @@ func Run(c *Config, m Mode, printPlan bool) (Result, error) {
 		if printPlan && len(unplaced) > 0 {
 			if err := printUnplaced(c, prov, pAll, unplaced); err != nil {
 				return res, err
+			}
+		}
+		if printPlan && len(dups) > 0 {
+			ids := slices.Sorted(maps.Keys(dups))
+			fmt.Printf("-- %d IDs shared by different messages at the provider; left alone on both sides:\n", len(ids))
+			for _, id := range ids {
+				fmt.Printf("duplicate      %s  twice in %s\n", id, strings.Join(slices.Compact(slices.Sorted(slices.Values(dups[id]))), ", "))
 			}
 		}
 		return res, nil
@@ -371,46 +443,46 @@ func (ap *applier) ensureHome(folder string) error {
 }
 
 func (ap *applier) apply(a engine.Action) error {
-	pre := ap.c.HomePrefix
+	at := func(provider string) string { return ap.c.HomePrefix + ap.c.homeName(provider) } // its home folder
 	switch a.Kind {
 	case engine.CopyHome:
 		body, when, err := ap.prov.Fetch(a.From, a.UID)
 		if err != nil {
 			return err
 		}
-		if err := ap.ensureHome(pre + a.To); err != nil {
+		if err := ap.ensureHome(at(a.To)); err != nil {
 			return err
 		}
-		uid, err := ap.home.Append(pre+a.To, body, a.Add, when)
+		uid, err := ap.home.Append(at(a.To), body, a.Add, when)
 		if err != nil || !ap.c.RequireEncrypted {
 			return err
 		}
-		ct, err := ap.home.ContentType(pre+a.To, uid)
+		ct, err := ap.home.ContentType(at(a.To), uid)
 		if err != nil {
 			return err
 		}
 		if !strings.HasPrefix(strings.ToLower(ct), "multipart/encrypted") {
-			derr := ap.home.Destroy(pre+a.To, uid)
-			return &unencryptedError{folder: pre + a.To, deleteErr: derr}
+			derr := ap.home.Destroy(at(a.To), uid)
+			return &unencryptedError{folder: at(a.To), deleteErr: derr}
 		}
 		return nil
 	case engine.MoveHome:
-		if err := ap.ensureHome(pre + a.To); err != nil {
+		if err := ap.ensureHome(at(a.To)); err != nil {
 			return err
 		}
-		return ap.home.Move(pre+a.From, a.UID, pre+a.To)
+		return ap.home.Move(at(a.From), a.UID, at(a.To))
 	case engine.DupHome:
-		if err := ap.ensureHome(pre + a.To); err != nil {
+		if err := ap.ensureHome(at(a.To)); err != nil {
 			return err
 		}
-		return ap.home.Copy(pre+a.From, a.UID, pre+a.To)
+		return ap.home.Copy(at(a.From), a.UID, at(a.To))
 	case engine.TrashHome:
 		if err := ap.ensureHome(ap.c.HomeTrash); err != nil {
 			return err
 		}
-		return ap.home.Move(pre+a.From, a.UID, ap.c.HomeTrash)
+		return ap.home.Move(at(a.From), a.UID, ap.c.HomeTrash)
 	case engine.FlagsHome:
-		return ap.home.SetFlags(pre+a.From, a.UID, a.Add, a.Del)
+		return ap.home.SetFlags(at(a.From), a.UID, a.Add, a.Del)
 	case engine.MoveProvider, engine.FlagsProv, engine.PlaceProvider:
 		var err error
 		switch a.Kind {

@@ -28,12 +28,17 @@ type Conn struct {
 	next     time.Time     // the earliest the next command may go
 }
 
-// Dial connects without TLS (both servers are reached inside the Pi: Bridge on loopback,
-// Stalwart on the stack's network) and logs in. perMinute > 0 paces every command to at most
-// that many a minute, evenly spaced: under a server's own limit (Stalwart refuses an account's
+// Dial connects and logs in: with TLS (implicit, as on port 993; the system's CAs) when
+// useTLS, for a server on the internet (Gmail), else without (a server inside the Pi: Bridge on
+// loopback, Stalwart on the stack's network). perMinute > 0 paces every command to at most that
+// many a minute, evenly spaced: under a server's own limit (Stalwart refuses an account's
 // requests past 2,000 in its window, then drops the connection).
-func Dial(name, addr, user, password string, perMinute int) (*Conn, error) {
-	c, err := imapclient.DialInsecure(addr, nil)
+func Dial(name, addr, user, password string, perMinute int, useTLS bool) (*Conn, error) {
+	dial := imapclient.DialInsecure
+	if useTLS {
+		dial = imapclient.DialTLS
+	}
+	c, err := dial(addr, nil)
 	if err != nil {
 		return nil, fmt.Errorf("%s: connect %s: %w", name, addr, err)
 	}
@@ -134,6 +139,7 @@ type Msg struct {
 	UID   uint32
 	Flags []string
 	ID    string
+	Date  time.Time // when it arrived (INTERNALDATE)
 }
 
 // Scan reads every message's UID, flags and the given ID header in a folder, read-only.
@@ -142,14 +148,14 @@ func (x *Conn) Scan(folder, idHeader string) ([]Msg, error) {
 		return nil, err
 	}
 	sec := &imap.FetchItemBodySection{Specifier: imap.PartSpecifierHeader, HeaderFields: []string{idHeader}, Peek: true}
-	cmd := x.cmd().Fetch(imap.UIDSet{imap.UIDRange{Start: 1, Stop: 0}}, &imap.FetchOptions{UID: true, Flags: true, BodySection: []*imap.FetchItemBodySection{sec}})
+	cmd := x.cmd().Fetch(imap.UIDSet{imap.UIDRange{Start: 1, Stop: 0}}, &imap.FetchOptions{UID: true, Flags: true, InternalDate: true, BodySection: []*imap.FetchItemBodySection{sec}})
 	bufs, err := cmd.Collect()
 	if err != nil {
 		return nil, fmt.Errorf("%s: scan %q: %w", x.name, folder, err)
 	}
 	out := make([]Msg, 0, len(bufs))
 	for _, b := range bufs {
-		m := Msg{UID: uint32(b.UID), ID: headerValue(b.FindBodySection(sec), idHeader)}
+		m := Msg{UID: uint32(b.UID), ID: headerValue(b.FindBodySection(sec), idHeader), Date: b.InternalDate}
 		for _, f := range b.Flags {
 			m.Flags = append(m.Flags, string(f))
 		}

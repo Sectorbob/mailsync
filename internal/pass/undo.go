@@ -53,7 +53,11 @@ func Undo(c *Config, since time.Time, dry bool) error {
 	if err != nil {
 		return err
 	}
-	prov, err := imapx.Dial("provider", c.Provider.Addr, c.Provider.User, ppw, c.Provider.RequestsPerMinute)
+	user, err := c.Provider.login()
+	if err != nil {
+		return err
+	}
+	prov, err := imapx.Dial("provider", c.Provider.Addr, user, ppw, c.Provider.RequestsPerMinute, c.Provider.TLS)
 	if err != nil {
 		return err
 	}

@@ -2,7 +2,8 @@
 
 Keeps a provider's mailbox and its copy on your own mail server in step, **both ways**, by the
 provider's own message IDs. Made for [Proton Mail Bridge](https://github.com/ProtonMail/proton-bridge)
-on one side and [Stalwart](https://stalw.art) (storing mail PGP-encrypted at rest) on the other.
+on one side and [Stalwart](https://stalw.art) (storing mail PGP-encrypted at rest) on the other;
+any IMAP provider works (Gmail: see "Other providers").
 
 Why not mbsync: when your server stores mail encrypted, any tool that syncs by *copying* (mbsync,
 offlineimap) uploads the **encrypted** copy back to the provider when you move a message at home.
@@ -50,6 +51,8 @@ they last agreed on (the state):
   `HTTPS_PROXY`.
 - State is written atomically; a failed action leaves that message's state as it was, so the
   next pass tries again.
+- **Oldest first:** copies are made in order of arrival at the provider, so a first copy of a
+  mailbox is stored at home in date order (and stops, if interrupted, at a date, not at random).
 - **Pacing** (`requests_per_minute`, per server, optional): every IMAP command is spaced out to
   stay under the server's own limit. Stalwart refuses an account's requests past 2,000 a minute
   (`[LIMIT]`) and then drops the connection; a copy takes about three requests at home. A
@@ -59,6 +62,30 @@ they last agreed on (the state):
   `<data_dir>/mailsync.log` (moved to `mailsync.log.1` past 5 MB) and a crash's report to
   `<data_dir>/crash.log`, so a container recreated (a release rolled back) doesn't take them
   with it.
+
+## Other providers (Gmail)
+
+One mailsync per provider account, each with its own config, `data_dir` and `home_prefix`.
+For a provider on the internet, and one whose messages carry no ID of the provider's own:
+
+- **`"tls": true`**: implicit TLS (port 993), checked against the system's CAs.
+- **`"user_file"`** instead of `"user"`: the login comes from a file, like the password, so the
+  address stays out of the config's repo.
+- **`"id_header": "Message-ID"`**: the standard header, which nearly every message has.
+  **`"without_id": "skip"`** leaves one without it alone (counted), instead of stopping the
+  pass, which stays the default: for Proton a missing ID means Bridge is broken. Two different
+  messages sharing a Message-ID are never merged: left alone on both sides, listed by `plan`.
+- **`"folder_names"`**: provider folders renamed at home, e.g. `"[Gmail]/Sent Mail": "Sent"`.
+  A home name two synced folders would share is refused.
+- **Exclude entries** match a folder's exact name first, then as a pattern: `"[Gmail]/All Mail"`
+  works (as a pattern, `[Gmail]` means one of G, m, a, i, l).
+
+Gmail's labels are IMAP folders: a message with two labels is in two folders, at home too.
+"Archived" mail has no label left: it's only in `[Gmail]/All Mail`, so with `all_folder` and
+`unplaced_home` it's copied into that folder at home. `mailsync.gmail.example.json` is a start.
+Gmail needs an app password (Google account, 2-Step Verification on). Run Gmail in `pull`
+mode: `full` mode's rules haven't been worked out for labels yet (a message in two folders
+isn't moved at the provider; a home move into the archive folder isn't an archive at Gmail).
 
 ## Using it
 

@@ -1,0 +1,18 @@
+{
+  "provider": {"addr": "imap.gmail.com:993", "tls": true, "user_file": "/secrets/gmail-user", "password_file": "/secrets/gmail-password"},
+  "home": {"addr": "home-mail:1143", "user": "you@example.org", "password_file": "/secrets/stalwart-sync", "requests_per_minute": 800},
+  "id_header": "Message-ID",
+  "without_id": "skip",
+  "home_prefix": "Gmail/",
+  "home_trash": "Deleted Items",
+  "provider_trash": "[Gmail]/Trash",
+  "exclude": ["[Gmail]/All Mail", "[Gmail]/Important", "[Gmail]/Starred"],
+  "all_folder": "[Gmail]/All Mail",
+  "unplaced_home": "Archive",
+  "folder_names": {"[Gmail]/Sent Mail": "Sent", "[Gmail]/Drafts": "Drafts", "[Gmail]/Spam": "Spam", "[Gmail]/Trash": "Trash"},
+  "mode": "plan",
+  "interval": "5m",
+  "breaker": 25,
+  "require_encrypted": true,
+  "data_dir": "/data"
+}
