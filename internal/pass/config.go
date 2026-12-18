@@ -40,10 +40,10 @@ type Config struct {
 	// the provider somewhere mailsync can't see (snoozed, scheduled, ...): left alone, never taken
 	// for deleted, listed by plan. It must be excluded too.
 	AllFolder string `json:"all_folder,omitempty"`
-	Mode          Mode     `json:"mode"`           // plan, pull or full
-	Interval      string   `json:"interval"`       // between passes (run), e.g. "5m"
-	Breaker       int      `json:"breaker"`        // most provider changes in one pass without approval
-	DataDir       string   `json:"data_dir"`       // state, journal, approval
+	Mode      Mode   `json:"mode"`     // plan, pull or full
+	Interval  string `json:"interval"` // between passes (run), e.g. "5m"
+	Breaker   int    `json:"breaker"`  // most provider changes in one pass without approval
+	DataDir   string `json:"data_dir"` // state, journal, approval
 	// RequireEncrypted: every copy made at home must come back stored encrypted (Stalwart's PGP
 	// at rest: Content-Type multipart/encrypted). If one doesn't (an expired or missing key makes
 	// Stalwart store plain text, saying so only in its log), that copy is deleted, the pass stops
