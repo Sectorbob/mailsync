@@ -31,6 +31,11 @@ func Undo(c *Config, since time.Time, dry bool) error {
 			todo = append(todo, engine.Action{Kind: engine.MoveProvider, ID: a.ID, From: a.To, To: a.From, Reason: "undo of " + e.Time.Format(time.RFC3339)})
 		case engine.FlagsProv:
 			todo = append(todo, engine.Action{Kind: engine.FlagsProv, ID: a.ID, From: a.From, Add: a.Del, Del: a.Add, Reason: "undo of " + e.Time.Format(time.RFC3339)})
+		case engine.PlaceProvider:
+			// The provider can't take a message's folder away again (Bridge refuses moves to its
+			// all-mail view): said, not done
+			fmt.Printf("can't undo: %s was given the folder %q at the provider (%s): the provider can't make it unplaced again. To file it elsewhere, move it (in full mode, a move at home is a move at the provider)\n",
+				a.ID, a.To, e.Time.Format(time.RFC3339))
 		}
 	}
 	if len(todo) == 0 {

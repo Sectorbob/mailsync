@@ -196,7 +196,26 @@ func Run(c *Config, m Mode, printPlan bool) (Result, error) {
 	// known (or at home already): nothing, whatever happens to it at home.
 	if c.UnplacedHome != "" {
 		for id, l := range unplaced {
-			if st.Records[id] != nil || len(hView[id]) > 0 {
+			rec := st.Records[id]
+			// Copied home as unplaced, and moved at home into a synced provider folder: given
+			// that folder at the provider (in full mode, as any provider change)
+			if rec != nil && slices.Equal(rec.Folders, []string{c.UnplacedHome}) && len(hView[id]) == 1 {
+				to := hView[id][0].Folder
+				if to != c.UnplacedHome && slices.Contains(pFolders, to) {
+					placed := *rec
+					placed.Folders = []string{to}
+					decisions[id] = engine.Decision{
+						Actions: []engine.Action{{Kind: engine.PlaceProvider, ID: id, From: c.AllFolder, UID: l.UID, To: to,
+							Reason: "unplaced, moved at home: given this folder at the provider"}},
+						Record:  &placed,
+						Pending: rec,
+					}
+					res.ProviderPlanned++
+					sorted = append(sorted, id)
+				}
+				continue
+			}
+			if rec != nil || len(hView[id]) > 0 {
 				continue
 			}
 			flags := slices.DeleteFunc(slices.Clone(l.Flags), func(f string) bool { return !slices.Contains(engine.SyncedFlags, f) })
@@ -375,11 +394,14 @@ func (ap *applier) apply(a engine.Action) error {
 		return ap.home.Move(pre+a.From, a.UID, ap.c.HomeTrash)
 	case engine.FlagsHome:
 		return ap.home.SetFlags(pre+a.From, a.UID, a.Add, a.Del)
-	case engine.MoveProvider, engine.FlagsProv:
+	case engine.MoveProvider, engine.FlagsProv, engine.PlaceProvider:
 		var err error
-		if a.Kind == engine.MoveProvider {
+		switch a.Kind {
+		case engine.MoveProvider:
 			err = ap.prov.Move(a.From, a.UID, a.To)
-		} else {
+		case engine.PlaceProvider:
+			err = ap.prov.Copy(a.From, a.UID, a.To)
+		default:
 			err = ap.prov.SetFlags(a.From, a.UID, a.Add, a.Del)
 		}
 		result := "ok"

@@ -44,7 +44,10 @@ const (
 	FlagsHome    Kind = "flags-home"    // set flags on a home copy
 	MoveProvider Kind = "move-provider" // server-side move at the provider
 	FlagsProv    Kind = "flags-provider"
-	Note         Kind = "note" // nothing done; said in the log
+	// PlaceProvider gives a message the provider holds in no folder (unplaced) a folder: a copy
+	// from its all-mail view into the folder (Bridge: the folder's label is applied)
+	PlaceProvider Kind = "place-provider"
+	Note          Kind = "note" // nothing done; said in the log
 )
 
 // Action is one thing to do. Provider actions (MoveProvider, FlagsProv) write to the provider:
@@ -61,7 +64,9 @@ type Action struct {
 }
 
 // Provider reports whether the action writes to the provider.
-func (a Action) Provider() bool { return a.Kind == MoveProvider || a.Kind == FlagsProv }
+func (a Action) Provider() bool {
+	return a.Kind == MoveProvider || a.Kind == FlagsProv || a.Kind == PlaceProvider
+}
 
 // Decision for one message: its actions, and the record to keep if they all succeed. Pending is
 // the record to keep instead if the provider actions are held back (pull mode, the breaker), so
