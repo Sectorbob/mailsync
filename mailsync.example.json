@@ -6,6 +6,7 @@
   "home_trash": "Deleted Items",
   "provider_trash": "Trash",
   "exclude": ["All Mail", "All Drafts", "All Sent", "All Scheduled", "Starred", "Labels", "Labels/*"],
+  "all_folder": "All Mail",
   "mode": "plan",
   "interval": "5m",
   "breaker": 25,

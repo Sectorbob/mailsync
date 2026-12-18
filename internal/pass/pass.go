@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/mail"
 	"slices"
 	"sort"
 	"strings"
@@ -19,6 +20,7 @@ type Result struct {
 	Mode            Mode
 	Provider, Home  int // messages seen on each side
 	HomeOnly        int // at home without an ID: never synced
+	Unplaced        int // at the provider (all_folder) but in no synced folder: left alone
 	Actions         map[engine.Kind]int
 	ProviderHeld    int // provider changes held back (pull mode, the breaker)
 	Failed          int
@@ -39,6 +41,9 @@ func (r Result) String() string {
 	s := fmt.Sprintf("mode %s: provider %d, home %d messages", r.Mode, r.Provider, r.Home)
 	if r.HomeOnly > 0 {
 		s += fmt.Sprintf(" (+%d only at home)", r.HomeOnly)
+	}
+	if r.Unplaced > 0 {
+		s += fmt.Sprintf(" (+%d unplaced at the provider, left alone: see plan)", r.Unplaced)
 	}
 	if len(parts) > 0 {
 		s += "; " + strings.Join(parts, ", ")
@@ -83,11 +88,11 @@ func Run(c *Config, m Mode, printPlan bool) (Result, error) {
 	defer home.Close()
 
 	// What each side holds now, by message ID, in the provider's folder names.
-	pFolders, err := prov.Folders("*")
+	pAll, err := prov.Folders("*")
 	if err != nil {
 		return res, err
 	}
-	pFolders = slices.DeleteFunc(pFolders, c.excluded)
+	pFolders := slices.DeleteFunc(slices.Clone(pAll), c.excluded)
 	if !slices.Contains(pFolders, c.ProviderTrash) {
 		return res, fmt.Errorf("provider: no trash folder %q", c.ProviderTrash)
 	}
@@ -104,6 +109,24 @@ func Run(c *Config, m Mode, printPlan bool) (Result, error) {
 			pView[m.ID] = append(pView[m.ID], engine.Loc{Folder: f, UID: m.UID, Flags: m.Flags})
 			res.Provider++
 		}
+	}
+	// Every message the provider has, from its all-mail view: those in no synced folder are
+	// unplaced (snoozed, scheduled, ...): still there, so never taken for deleted.
+	unplaced := map[string]uint32{} // ID -> UID in the all-mail view
+	if c.AllFolder != "" {
+		if !slices.Contains(pAll, c.AllFolder) {
+			return res, fmt.Errorf("provider: no all_folder %q", c.AllFolder)
+		}
+		msgs, err := prov.Scan(c.AllFolder, c.IDHeader)
+		if err != nil {
+			return res, err
+		}
+		for _, m := range msgs {
+			if _, ok := pView[m.ID]; !ok && m.ID != "" {
+				unplaced[m.ID] = m.UID
+			}
+		}
+		res.Unplaced = len(unplaced)
 	}
 	hFolders, err := home.Folders(c.HomePrefix + "*")
 	if err != nil {
@@ -128,7 +151,7 @@ func Run(c *Config, m Mode, printPlan bool) (Result, error) {
 
 	// Sanity: if the provider suddenly shows far fewer messages than we know of, something is
 	// wrong there (a half-synced Bridge, a login to the wrong account): touch nothing.
-	if n := len(st.Records); n > 20 && len(pView) < n/2 {
+	if n := len(st.Records); n > 20 && len(pView)+len(unplaced) < n/2 {
 		err := fmt.Errorf("the provider shows %d messages, %d were known: nothing done (check the provider, then run again)", len(pView), n)
 		notify(c, "mailsync stopped", err.Error())
 		return res, notified{err}
@@ -147,6 +170,9 @@ func Run(c *Config, m Mode, printPlan bool) (Result, error) {
 	}
 	sorted := make([]string, 0, len(ids))
 	for id := range ids {
+		if _, ok := unplaced[id]; ok {
+			continue // where it is at the provider is unknown: nothing to decide; its record stays
+		}
 		sorted = append(sorted, id)
 	}
 	sort.Strings(sorted)
@@ -169,6 +195,11 @@ func Run(c *Config, m Mode, printPlan bool) (Result, error) {
 				if printPlan {
 					fmt.Println(describe(a))
 				}
+			}
+		}
+		if printPlan && len(unplaced) > 0 {
+			if err := printUnplaced(c, prov, pAll, unplaced); err != nil {
+				return res, err
 			}
 		}
 		return res, nil
@@ -381,3 +412,62 @@ func describe(a engine.Action) string {
 }
 
 // notify posts to the ntfy topic, if one is configured; failures are only logged.
+
+// printUnplaced lists the unplaced messages (date, sender, subject) and which excluded views
+// (labels, starred, ...) they're in, for the plan command: to see what they are.
+func printUnplaced(c *Config, prov *imapx.Conn, pAll []string, unplaced map[string]uint32) error {
+	views := map[string][]string{}
+	for _, f := range pAll {
+		if f == c.AllFolder || !c.excluded(f) {
+			continue
+		}
+		msgs, err := prov.Scan(f, c.IDHeader)
+		if err != nil {
+			return err
+		}
+		for _, m := range msgs {
+			if _, ok := unplaced[m.ID]; ok {
+				views[m.ID] = append(views[m.ID], f)
+			}
+		}
+	}
+	uids := make([]uint32, 0, len(unplaced))
+	for _, u := range unplaced {
+		uids = append(uids, u)
+	}
+	hs, err := prov.Headers(c.AllFolder, uids, "Date", "From", "Subject")
+	if err != nil {
+		return err
+	}
+	type row struct {
+		when time.Time
+		line string
+	}
+	rows := make([]row, 0, len(unplaced))
+	for id, u := range unplaced {
+		h := hs[u]
+		when, _ := mail.ParseDate(h.Get("Date"))
+		in := "no other view"
+		if v := views[id]; len(v) > 0 {
+			in = strings.Join(v, ", ")
+		}
+		day := "?"
+		if !when.IsZero() {
+			day = when.Format("2006-01-02")
+		}
+		rows = append(rows, row{when, fmt.Sprintf("unplaced       %s  %-10s  %.40s  %.60s  [%s]", short(id), day, h.Get("From"), h.Get("Subject"), in)})
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].when.Before(rows[j].when) })
+	fmt.Printf("-- %d unplaced: in %q but in no synced folder; left alone:\n", len(rows), c.AllFolder)
+	for _, r := range rows {
+		fmt.Println(r.line)
+	}
+	return nil
+}
+
+func short(id string) string {
+	if len(id) > 12 {
+		return id[:12] + "…"
+	}
+	return id
+}

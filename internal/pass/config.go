@@ -35,6 +35,11 @@ type Config struct {
 	HomeTrash     string   `json:"home_trash"`     // the home server's trash folder, e.g. "Deleted Items"
 	ProviderTrash string   `json:"provider_trash"` // e.g. "Trash"
 	Exclude       []string `json:"exclude"`        // provider folders not synced (path.Match patterns)
+	// AllFolder, optional, is the provider's view holding every message (Proton: "All Mail").
+	// It's scanned, never synced: a message in it but in no synced folder is "unplaced", still at
+	// the provider somewhere mailsync can't see (snoozed, scheduled, ...): left alone, never taken
+	// for deleted, listed by plan. It must be excluded too.
+	AllFolder string `json:"all_folder,omitempty"`
 	Mode          Mode     `json:"mode"`           // plan, pull or full
 	Interval      string   `json:"interval"`       // between passes (run), e.g. "5m"
 	Breaker       int      `json:"breaker"`        // most provider changes in one pass without approval
@@ -104,6 +109,9 @@ func (c *Config) check() error {
 		if _, err := path.Match(p, ""); err != nil {
 			return fmt.Errorf("config: exclude %q: %w", p, err)
 		}
+	}
+	if c.AllFolder != "" && !c.excluded(c.AllFolder) {
+		return fmt.Errorf("config: all_folder %q must be excluded too (it's never synced)", c.AllFolder)
 	}
 	return nil
 }

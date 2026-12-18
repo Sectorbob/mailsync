@@ -26,6 +26,7 @@ they last agreed on (the state):
 | Read / starred / answered, on either side | Same flag on the other; both changed: the provider wins |
 | Only at home (no provider ID) | Nothing: never uploaded |
 | In two provider folders, or moved at home into a folder the provider lacks | Not changed at the provider; logged |
+| At the provider but in no synced folder (Proton: snoozed, scheduled, ...; seen in `all_folder`, "All Mail") | **Unplaced:** left alone on both sides, never taken for deleted; `plan` lists them (date, sender, subject, views) |
 
 ## Safety
 

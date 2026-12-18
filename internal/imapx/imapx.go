@@ -124,6 +124,32 @@ func (x *Conn) Scan(folder, idHeader string) ([]Msg, error) {
 	return out, nil
 }
 
+// Headers reads the given header fields of the given messages in a folder, read-only, by UID.
+func (x *Conn) Headers(folder string, uids []uint32, fields ...string) (map[uint32]textproto.MIMEHeader, error) {
+	out := map[uint32]textproto.MIMEHeader{}
+	if len(uids) == 0 {
+		return out, nil
+	}
+	if err := x.sel(folder, true); err != nil {
+		return nil, err
+	}
+	var set imap.UIDSet
+	for _, u := range uids {
+		set.AddNum(imap.UID(u))
+	}
+	sec := &imap.FetchItemBodySection{Specifier: imap.PartSpecifierHeader, HeaderFields: fields, Peek: true}
+	bufs, err := x.c.Fetch(set, &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{sec}}).Collect()
+	if err != nil {
+		return nil, fmt.Errorf("%s: headers in %q: %w", x.name, folder, err)
+	}
+	for _, b := range bufs {
+		block := b.FindBodySection(sec)
+		h, _ := textproto.NewReader(bufio.NewReader(bytes.NewReader(append(block, '\r', '\n')))).ReadMIMEHeader()
+		out[uint32(b.UID)] = h
+	}
+	return out, nil
+}
+
 // headerValue reads one header's value from a header block.
 func headerValue(block []byte, name string) string {
 	r := textproto.NewReader(bufio.NewReader(bytes.NewReader(append(block, '\r', '\n'))))
