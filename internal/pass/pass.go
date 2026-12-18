@@ -1,0 +1,403 @@
+package pass
+
+import (
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/Sectorbob/mailsync/internal/engine"
+	"github.com/Sectorbob/mailsync/internal/imapx"
+	"github.com/Sectorbob/mailsync/internal/store"
+)
+
+// Result of one pass, for the log and the tests.
+type Result struct {
+	Mode            Mode
+	Provider, Home  int // messages seen on each side
+	HomeOnly        int // at home without an ID: never synced
+	Actions         map[engine.Kind]int
+	ProviderHeld    int // provider changes held back (pull mode, the breaker)
+	Failed          int
+	BreakerTripped  bool
+	ProviderPlanned int
+}
+
+func (r Result) String() string {
+	var parts []string
+	kinds := make([]string, 0, len(r.Actions))
+	for k := range r.Actions {
+		kinds = append(kinds, string(k))
+	}
+	sort.Strings(kinds)
+	for _, k := range kinds {
+		parts = append(parts, fmt.Sprintf("%s %d", k, r.Actions[engine.Kind(k)]))
+	}
+	s := fmt.Sprintf("mode %s: provider %d, home %d messages", r.Mode, r.Provider, r.Home)
+	if r.HomeOnly > 0 {
+		s += fmt.Sprintf(" (+%d only at home)", r.HomeOnly)
+	}
+	if len(parts) > 0 {
+		s += "; " + strings.Join(parts, ", ")
+	} else {
+		s += "; in step"
+	}
+	if r.ProviderHeld > 0 {
+		s += fmt.Sprintf("; %d provider change(s) held back", r.ProviderHeld)
+	}
+	if r.Failed > 0 {
+		s += fmt.Sprintf("; %d FAILED", r.Failed)
+	}
+	return s
+}
+
+// Run does one pass in mode m (the config's mode unless overridden). In Plan mode it prints
+// each action and writes nothing.
+func Run(c *Config, m Mode) (Result, error) {
+	res := Result{Mode: m, Actions: map[engine.Kind]int{}}
+	ppw, err := password(c.Provider.PasswordFile)
+	if err != nil {
+		return res, err
+	}
+	hpw, err := password(c.Home.PasswordFile)
+	if err != nil {
+		return res, err
+	}
+	st, err := store.LoadState(c.DataDir)
+	if err != nil {
+		return res, err
+	}
+
+	prov, err := imapx.Dial("provider", c.Provider.Addr, c.Provider.User, ppw)
+	if err != nil {
+		return res, err
+	}
+	defer prov.Close()
+	home, err := imapx.Dial("home", c.Home.Addr, c.Home.User, hpw)
+	if err != nil {
+		return res, err
+	}
+	defer home.Close()
+
+	// What each side holds now, by message ID, in the provider's folder names.
+	pFolders, err := prov.Folders("*")
+	if err != nil {
+		return res, err
+	}
+	pFolders = slices.DeleteFunc(pFolders, c.excluded)
+	if !slices.Contains(pFolders, c.ProviderTrash) {
+		return res, fmt.Errorf("provider: no trash folder %q", c.ProviderTrash)
+	}
+	pView := map[string][]engine.Loc{}
+	for _, f := range pFolders {
+		msgs, err := prov.Scan(f, c.IDHeader)
+		if err != nil {
+			return res, err
+		}
+		for _, m := range msgs {
+			if m.ID == "" {
+				return res, fmt.Errorf("provider: %q uid %d has no %s header", f, m.UID, c.IDHeader)
+			}
+			pView[m.ID] = append(pView[m.ID], engine.Loc{Folder: f, UID: m.UID, Flags: m.Flags})
+			res.Provider++
+		}
+	}
+	hFolders, err := home.Folders(c.HomePrefix + "*")
+	if err != nil {
+		return res, err
+	}
+	hView := map[string][]engine.Loc{}
+	for _, hf := range hFolders {
+		f := strings.TrimPrefix(hf, c.HomePrefix)
+		msgs, err := home.Scan(hf, c.IDHeader)
+		if err != nil {
+			return res, err
+		}
+		for _, m := range msgs {
+			if m.ID == "" {
+				res.HomeOnly++
+				continue
+			}
+			hView[m.ID] = append(hView[m.ID], engine.Loc{Folder: f, UID: m.UID, Flags: m.Flags})
+			res.Home++
+		}
+	}
+
+	// Sanity: if the provider suddenly shows far fewer messages than we know of, something is
+	// wrong there (a half-synced Bridge, a login to the wrong account): touch nothing.
+	if n := len(st.Records); n > 20 && len(pView) < n/2 {
+		err := fmt.Errorf("the provider shows %d messages, %d were known: nothing done (check the provider, then run again)", len(pView), n)
+		notify(c, "mailsync stopped", err.Error())
+		return res, err
+	}
+
+	// Decide, for every message either side or the state knows.
+	ids := map[string]bool{}
+	for id := range st.Records {
+		ids[id] = true
+	}
+	for id := range pView {
+		ids[id] = true
+	}
+	for id := range hView {
+		ids[id] = true
+	}
+	sorted := make([]string, 0, len(ids))
+	for id := range ids {
+		sorted = append(sorted, id)
+	}
+	sort.Strings(sorted)
+	o := engine.Options{ProviderTrash: c.ProviderTrash, ProviderHas: func(f string) bool { return slices.Contains(pFolders, f) }}
+	decisions := map[string]engine.Decision{}
+	for _, id := range sorted {
+		d := engine.Decide(id, st.Records[id], pView[id], hView[id], o)
+		decisions[id] = d
+		for _, a := range d.Actions {
+			if a.Provider() {
+				res.ProviderPlanned++
+			}
+		}
+	}
+
+	if m == Plan {
+		for _, id := range sorted {
+			for _, a := range decisions[id].Actions {
+				res.Actions[a.Kind]++
+				fmt.Println(describe(a))
+			}
+		}
+		return res, nil
+	}
+
+	// May the provider be written to this pass?
+	allowProvider := m == Full
+	if allowProvider && res.ProviderPlanned > c.Breaker {
+		if ok := store.Approved(c.DataDir); ok >= res.ProviderPlanned {
+			log.Printf("breaker: %d provider changes, approved up to %d", res.ProviderPlanned, ok)
+			defer store.UseApproval(c.DataDir)
+		} else {
+			allowProvider = false
+			res.BreakerTripped = true
+			msg := fmt.Sprintf("%d changes at the provider in one pass (more than %d): none made. See `mailsync plan`; to let them through: `mailsync approve %d`.", res.ProviderPlanned, c.Breaker, res.ProviderPlanned)
+			log.Printf("breaker: %s", msg)
+			notify(c, "mailsync: breaker tripped", msg)
+		}
+	}
+
+	var journal *store.Journal
+	if allowProvider && res.ProviderPlanned > 0 {
+		if journal, err = store.OpenJournal(c.DataDir); err != nil {
+			return res, err
+		}
+		defer journal.Close()
+	}
+
+	ap := applier{c: c, prov: prov, home: home, journal: journal}
+	for _, id := range sorted {
+		d := decisions[id]
+		ok, heldBack := true, false
+		for _, a := range d.Actions {
+			if a.Kind == engine.Note {
+				res.Actions[a.Kind]++
+				log.Printf("%s", describe(a))
+				continue
+			}
+			if a.Provider() && !allowProvider {
+				heldBack = true
+				res.ProviderHeld++
+				continue
+			}
+			if err := ap.apply(a); err != nil {
+				log.Printf("FAILED %s: %v", describe(a), err)
+				res.Failed++
+				if ue := (*unencryptedError)(nil); errors.As(err, &ue) {
+					// Stop everything: nothing more goes home until the key is fixed.
+					notify(c, "mailsync stopped: mail stored unencrypted", ue.Error())
+					if serr := st.Save(c.DataDir); serr != nil {
+						log.Printf("state: %v", serr)
+					}
+					return res, err
+				}
+				ok = false
+				break // the rest of this message waits for the next pass
+			}
+			res.Actions[a.Kind]++
+		}
+		switch {
+		case !ok: // keep the old record: the next pass sees the same difference and tries again
+		case heldBack:
+			setRecord(st, id, d.Pending)
+		default:
+			setRecord(st, id, d.Record)
+		}
+	}
+	if err := st.Save(c.DataDir); err != nil {
+		return res, err
+	}
+	if res.Failed > 0 {
+		return res, fmt.Errorf("%d action(s) failed", res.Failed)
+	}
+	return res, nil
+}
+
+func setRecord(st *store.State, id string, r *engine.Record) {
+	if r == nil {
+		delete(st.Records, id)
+	} else {
+		st.Records[id] = r
+	}
+}
+
+type applier struct {
+	c          *Config
+	prov, home *imapx.Conn
+	journal    *store.Journal
+	created    map[string]bool
+}
+
+func (ap *applier) ensureHome(folder string) error {
+	if ap.created == nil {
+		ap.created = map[string]bool{}
+	}
+	if ap.created[folder] {
+		return nil
+	}
+	if err := ap.home.Create(folder); err != nil {
+		return err
+	}
+	ap.created[folder] = true
+	return nil
+}
+
+func (ap *applier) apply(a engine.Action) error {
+	pre := ap.c.HomePrefix
+	switch a.Kind {
+	case engine.CopyHome:
+		body, when, err := ap.prov.Fetch(a.From, a.UID)
+		if err != nil {
+			return err
+		}
+		if err := ap.ensureHome(pre + a.To); err != nil {
+			return err
+		}
+		uid, err := ap.home.Append(pre+a.To, body, a.Add, when)
+		if err != nil || !ap.c.RequireEncrypted {
+			return err
+		}
+		ct, err := ap.home.ContentType(pre+a.To, uid)
+		if err != nil {
+			return err
+		}
+		if !strings.HasPrefix(strings.ToLower(ct), "multipart/encrypted") {
+			derr := ap.home.Destroy(pre+a.To, uid)
+			return &unencryptedError{folder: pre + a.To, deleteErr: derr}
+		}
+		return nil
+	case engine.MoveHome:
+		if err := ap.ensureHome(pre + a.To); err != nil {
+			return err
+		}
+		return ap.home.Move(pre+a.From, a.UID, pre+a.To)
+	case engine.DupHome:
+		if err := ap.ensureHome(pre + a.To); err != nil {
+			return err
+		}
+		return ap.home.Copy(pre+a.From, a.UID, pre+a.To)
+	case engine.TrashHome:
+		if err := ap.ensureHome(ap.c.HomeTrash); err != nil {
+			return err
+		}
+		return ap.home.Move(pre+a.From, a.UID, ap.c.HomeTrash)
+	case engine.FlagsHome:
+		return ap.home.SetFlags(pre+a.From, a.UID, a.Add, a.Del)
+	case engine.MoveProvider, engine.FlagsProv:
+		var err error
+		if a.Kind == engine.MoveProvider {
+			err = ap.prov.Move(a.From, a.UID, a.To)
+		} else {
+			err = ap.prov.SetFlags(a.From, a.UID, a.Add, a.Del)
+		}
+		result := "ok"
+		if err != nil {
+			result = err.Error()
+		}
+		if jerr := ap.journal.Add(store.Entry{Time: time.Now().UTC(), Action: a, Result: result}); jerr != nil && err == nil {
+			err = fmt.Errorf("journal: %w", jerr)
+		}
+		if err == nil {
+			log.Printf("%s", describe(a))
+		}
+		return err
+	}
+	return fmt.Errorf("unknown action %q", a.Kind)
+}
+
+// unencryptedError: home stored a copy in plain text. The pass stops at once.
+type unencryptedError struct {
+	folder    string
+	deleteErr error
+}
+
+func (e *unencryptedError) Error() string {
+	s := fmt.Sprintf("home stored a copy in %q UNENCRYPTED (check the account's at-rest key: expired? replaced?)", e.folder)
+	if e.deleteErr != nil {
+		return s + "; deleting that copy FAILED: " + e.deleteErr.Error()
+	}
+	return s + "; that copy was deleted"
+}
+
+// describe: one line for an action, for people.
+func describe(a engine.Action) string {
+	s := fmt.Sprintf("%-14s %s", a.Kind, a.ID)
+	switch {
+	case a.From != "" && a.To != "":
+		s += fmt.Sprintf("  %s -> %s", a.From, a.To)
+	case a.From != "":
+		s += "  " + a.From
+	case a.To != "":
+		s += "  -> " + a.To
+	}
+	if len(a.Add) > 0 {
+		s += "  +" + strings.Join(a.Add, " +")
+	}
+	if len(a.Del) > 0 {
+		s += "  -" + strings.Join(a.Del, " -")
+	}
+	if a.Reason != "" {
+		s += "  (" + a.Reason + ")"
+	}
+	return s
+}
+
+// notify posts to the ntfy topic, if one is configured; failures are only logged.
+func notify(c *Config, title, msg string) {
+	if c.Ntfy == nil || c.Ntfy.URL == "" {
+		return
+	}
+	req, err := http.NewRequest(http.MethodPost, c.Ntfy.URL, strings.NewReader(msg))
+	if err != nil {
+		log.Printf("ntfy: %v", err)
+		return
+	}
+	req.Header.Set("Title", title)
+	req.Header.Set("Priority", "high")
+	if c.Ntfy.TokenFile != "" {
+		if tok, err := password(c.Ntfy.TokenFile); err == nil {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+	}
+	cl := &http.Client{Timeout: 15 * time.Second}
+	resp, err := cl.Do(req)
+	if err != nil {
+		log.Printf("ntfy: %v", err)
+		return
+	}
+	resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		log.Printf("ntfy: %s", resp.Status)
+	}
+}

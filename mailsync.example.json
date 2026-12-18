@@ -1,0 +1,15 @@
+{
+  "provider": {"addr": "127.0.0.1:2143", "user": "you@protonmail.com", "password_file": "/secrets/bridge-password"},
+  "home": {"addr": "tailscale:1143", "user": "you@home.arpa", "password_file": "/secrets/stalwart-sync"},
+  "id_header": "X-Pm-Internal-Id",
+  "home_prefix": "Proton/",
+  "home_trash": "Deleted Items",
+  "provider_trash": "Trash",
+  "exclude": ["All Mail", "All Drafts", "All Sent", "All Scheduled", "Starred", "Labels", "Labels/*"],
+  "mode": "plan",
+  "interval": "5m",
+  "breaker": 25,
+  "require_encrypted": true,
+  "data_dir": "/data",
+  "ntfy": {"url": "https://ntfy.example/mail", "token_file": "/secrets/ntfy-token"}
+}

@@ -1,0 +1,72 @@
+# mailsync
+
+Keeps a provider's mailbox and its copy on your own mail server in step, **both ways**, by the
+provider's own message IDs. Made for [Proton Mail Bridge](https://github.com/ProtonMail/proton-bridge)
+on one side and [Stalwart](https://stalw.art) (storing mail PGP-encrypted at rest) on the other.
+
+Why not mbsync: when your server stores mail encrypted, any tool that syncs by *copying* (mbsync,
+offlineimap) uploads the **encrypted** copy back to the provider when you move a message at home.
+mailsync never uploads. A move at home becomes a real move at the provider (IMAP MOVE), so the
+provider keeps its readable original.
+
+## The rules
+
+A message is identified by the provider's ID (Proton: the `X-Pm-Internal-Id` header Bridge adds;
+the home copy keeps its headers readable), wherever it is. Each pass compares both sides with what
+they last agreed on (the state):
+
+| What changed | What mailsync does |
+|---|---|
+| New at the provider | Copies it home (the only thing ever fetched in full) |
+| Moved at the provider | Moves the home copy, server-side (it stays as stored) |
+| Moved at home | Moves it at the provider (**full** mode) |
+| Moved on both sides | The provider wins |
+| Deleted at home (e.g. moved to the home trash) | Moves it to the provider's **Trash**, never further. While it's there, it isn't copied home again |
+| Deleted for good at the provider | Moves the home copy to the home trash |
+| Read / starred / answered, on either side | Same flag on the other; both changed: the provider wins |
+| Only at home (no provider ID) | Nothing: never uploaded |
+| In two provider folders, or moved at home into a folder the provider lacks | Not changed at the provider; logged |
+
+## Safety
+
+- **Modes:** `plan` writes nothing anywhere and prints what it would do; `pull` writes only at
+  home (the provider is read-only; home changes wait); `full` also writes at the provider.
+- **Breaker:** a pass that would make more than `breaker` changes at the provider makes none,
+  says so (ntfy), and waits for `mailsync approve N`.
+- **Sanity check:** if the provider shows less than half the messages known, the pass stops
+  before doing anything (a half-synced Bridge, the wrong account).
+- **Journal:** every change at the provider is appended to `journal.jsonl`;
+  `mailsync undo -since 2h` reverses them (`-dry` to see what it would do).
+- **Never deletes at the provider:** the worst it does there is move a message to Trash.
+- **Encrypted or nothing** (`require_encrypted`): each copy made at home is checked to be stored
+  encrypted (Content-Type `multipart/encrypted`). Stalwart stores plain text when an account's key
+  can't be used, saying so only in its log; mailsync then deletes that copy (the original is
+  still at the provider), stops, and says so (ntfy).
+- State is written atomically; a failed action leaves that message's state as it was, so the
+  next pass tries again.
+
+## Using it
+
+```
+mailsync [-config FILE] plan                    what a pass would do; writes nothing
+mailsync [-config FILE] once [-mode M]          one pass
+mailsync [-config FILE] run                     a pass every interval (the container's default)
+mailsync [-config FILE] approve N               let the next pass make up to N provider changes
+mailsync [-config FILE] undo -since D [-dry]    reverse provider changes made in the last D
+mailsync [-config FILE] journal [-since D]      list provider changes made
+mailsync version
+```
+
+The config is JSON (`mailsync.example.json`; default path `/config/mailsync.json`). Passwords
+are read from files. Both servers are reached with plain IMAP: mailsync is meant to run next to
+them (Bridge on loopback, the home server on a private network).
+
+Image: `ghcr.io/sectorbob/mailsync:<version>` (`version.env`), arm64 and amd64, built by GitHub
+Actions (`.github/workflows/build.yml`), running as uid 8145 with `/data` for its state.
+
+## Tests
+
+`go test ./...` covers the rules (`internal/engine`). The whole program was tested against a
+Stalwart server with a second account standing in for Bridge: copy home, encrypted check
+(and its failure), moves both ways, flags, home delete to provider Trash, breaker, approve,
+journal, undo.
