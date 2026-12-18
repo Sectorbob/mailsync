@@ -1,6 +1,6 @@
 {
   "provider": {"addr": "127.0.0.1:2143", "user": "you@protonmail.com", "password_file": "/secrets/bridge-password"},
-  "home": {"addr": "tailscale:1143", "user": "you@home.arpa", "password_file": "/secrets/stalwart-sync"},
+  "home": {"addr": "home-mail:1143", "user": "you@example.org", "password_file": "/secrets/stalwart-sync", "requests_per_minute": 1200},
   "id_header": "X-Pm-Internal-Id",
   "home_prefix": "Proton/",
   "home_trash": "Deleted Items",

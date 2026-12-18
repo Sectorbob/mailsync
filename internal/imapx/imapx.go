@@ -6,7 +6,10 @@ package imapx
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/textproto"
 	"strings"
 	"time"
@@ -21,20 +24,51 @@ type Conn struct {
 	name     string // for messages: "provider" or "home"
 	selected string
 	readOnly bool
+	gap      time.Duration // at least this long between two commands (0: no pacing)
+	next     time.Time     // the earliest the next command may go
 }
 
 // Dial connects without TLS (both servers are reached inside the Pi: Bridge on loopback,
-// Stalwart on the stack's network) and logs in.
-func Dial(name, addr, user, password string) (*Conn, error) {
+// Stalwart on the stack's network) and logs in. perMinute > 0 paces every command to at most
+// that many a minute, evenly spaced: under a server's own limit (Stalwart refuses an account's
+// requests past 2,000 in its window, then drops the connection).
+func Dial(name, addr, user, password string, perMinute int) (*Conn, error) {
 	c, err := imapclient.DialInsecure(addr, nil)
 	if err != nil {
 		return nil, fmt.Errorf("%s: connect %s: %w", name, addr, err)
 	}
-	if err := c.Login(user, password).Wait(); err != nil {
+	x := &Conn{c: c, name: name}
+	if perMinute > 0 {
+		x.gap = time.Minute / time.Duration(perMinute)
+	}
+	if err := x.cmd().Login(user, password).Wait(); err != nil {
 		c.Close()
 		return nil, fmt.Errorf("%s: login as %s: %w", name, user, err)
 	}
-	return &Conn{c: c, name: name}, nil
+	return x, nil
+}
+
+// cmd waits for the command's turn, if paced, and returns the client to send it with.
+func (x *Conn) cmd() *imapclient.Client {
+	if x.gap > 0 {
+		now := time.Now()
+		if wait := x.next.Sub(now); wait > 0 {
+			time.Sleep(wait)
+			now = x.next
+		}
+		x.next = now.Add(x.gap)
+	}
+	return x.c
+}
+
+// ConnLost says whether err ends the connection's use: the server refused for its rate limit
+// ([LIMIT]), said goodbye (BYE), or the connection is gone. Everything after it would fail too.
+func ConnLost(err error) bool {
+	if ie := (*imap.Error)(nil); errors.As(err, &ie) {
+		return ie.Code == imap.ResponseCodeLimit || ie.Type == imap.StatusResponseTypeBye
+	}
+	var ne net.Error
+	return errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &ne)
 }
 
 // Close logs out.
@@ -45,7 +79,7 @@ func (x *Conn) Close() {
 
 // Folders lists the selectable folders matching pattern (e.g. "*", or "Proton/*").
 func (x *Conn) Folders(pattern string) ([]string, error) {
-	list, err := x.c.List("", pattern, nil).Collect()
+	list, err := x.cmd().List("", pattern, nil).Collect()
 	if err != nil {
 		return nil, fmt.Errorf("%s: list: %w", x.name, err)
 	}
@@ -76,7 +110,7 @@ func (x *Conn) Create(folder string) error {
 		if contains(have, f) {
 			continue
 		}
-		if err := x.c.Create(f, nil).Wait(); err != nil {
+		if err := x.cmd().Create(f, nil).Wait(); err != nil {
 			return fmt.Errorf("%s: create %q: %w", x.name, f, err)
 		}
 	}
@@ -87,7 +121,7 @@ func (x *Conn) sel(folder string, readOnly bool) error {
 	if x.selected == folder && (x.readOnly == readOnly || !x.readOnly) {
 		return nil
 	}
-	if _, err := x.c.Select(folder, &imap.SelectOptions{ReadOnly: readOnly}).Wait(); err != nil {
+	if _, err := x.cmd().Select(folder, &imap.SelectOptions{ReadOnly: readOnly}).Wait(); err != nil {
 		x.selected = ""
 		return fmt.Errorf("%s: select %q: %w", x.name, folder, err)
 	}
@@ -108,7 +142,7 @@ func (x *Conn) Scan(folder, idHeader string) ([]Msg, error) {
 		return nil, err
 	}
 	sec := &imap.FetchItemBodySection{Specifier: imap.PartSpecifierHeader, HeaderFields: []string{idHeader}, Peek: true}
-	cmd := x.c.Fetch(imap.UIDSet{imap.UIDRange{Start: 1, Stop: 0}}, &imap.FetchOptions{UID: true, Flags: true, BodySection: []*imap.FetchItemBodySection{sec}})
+	cmd := x.cmd().Fetch(imap.UIDSet{imap.UIDRange{Start: 1, Stop: 0}}, &imap.FetchOptions{UID: true, Flags: true, BodySection: []*imap.FetchItemBodySection{sec}})
 	bufs, err := cmd.Collect()
 	if err != nil {
 		return nil, fmt.Errorf("%s: scan %q: %w", x.name, folder, err)
@@ -138,7 +172,7 @@ func (x *Conn) Headers(folder string, uids []uint32, fields ...string) (map[uint
 		set.AddNum(imap.UID(u))
 	}
 	sec := &imap.FetchItemBodySection{Specifier: imap.PartSpecifierHeader, HeaderFields: fields, Peek: true}
-	bufs, err := x.c.Fetch(set, &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{sec}}).Collect()
+	bufs, err := x.cmd().Fetch(set, &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{sec}}).Collect()
 	if err != nil {
 		return nil, fmt.Errorf("%s: headers in %q: %w", x.name, folder, err)
 	}
@@ -163,7 +197,7 @@ func (x *Conn) Fetch(folder string, uid uint32) ([]byte, time.Time, error) {
 		return nil, time.Time{}, err
 	}
 	sec := &imap.FetchItemBodySection{Peek: true}
-	bufs, err := x.c.Fetch(imap.UIDSetNum(imap.UID(uid)), &imap.FetchOptions{UID: true, InternalDate: true, BodySection: []*imap.FetchItemBodySection{sec}}).Collect()
+	bufs, err := x.cmd().Fetch(imap.UIDSetNum(imap.UID(uid)), &imap.FetchOptions{UID: true, InternalDate: true, BodySection: []*imap.FetchItemBodySection{sec}}).Collect()
 	if err != nil {
 		return nil, time.Time{}, fmt.Errorf("%s: fetch %q uid %d: %w", x.name, folder, uid, err)
 	}
@@ -183,7 +217,7 @@ func (x *Conn) Append(folder string, body []byte, flags []string, when time.Time
 	for _, f := range flags {
 		fl = append(fl, imap.Flag(f))
 	}
-	cmd := x.c.Append(folder, int64(len(body)), &imap.AppendOptions{Flags: fl, Time: when})
+	cmd := x.cmd().Append(folder, int64(len(body)), &imap.AppendOptions{Flags: fl, Time: when})
 	if _, err := cmd.Write(body); err != nil {
 		cmd.Close()
 		return 0, fmt.Errorf("%s: append to %q: %w", x.name, folder, err)
@@ -207,7 +241,7 @@ func (x *Conn) ContentType(folder string, uid uint32) (string, error) {
 		return "", err
 	}
 	sec := &imap.FetchItemBodySection{Specifier: imap.PartSpecifierHeader, HeaderFields: []string{"Content-Type"}, Peek: true}
-	bufs, err := x.c.Fetch(imap.UIDSetNum(imap.UID(uid)), &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{sec}}).Collect()
+	bufs, err := x.cmd().Fetch(imap.UIDSetNum(imap.UID(uid)), &imap.FetchOptions{UID: true, BodySection: []*imap.FetchItemBodySection{sec}}).Collect()
 	if err != nil {
 		return "", fmt.Errorf("%s: fetch %q uid %d: %w", x.name, folder, uid, err)
 	}
@@ -223,10 +257,10 @@ func (x *Conn) Destroy(folder string, uid uint32) error {
 		return err
 	}
 	set := imap.UIDSetNum(imap.UID(uid))
-	if err := x.c.Store(set, &imap.StoreFlags{Op: imap.StoreFlagsAdd, Silent: true, Flags: []imap.Flag{imap.FlagDeleted}}, nil).Close(); err != nil {
+	if err := x.cmd().Store(set, &imap.StoreFlags{Op: imap.StoreFlagsAdd, Silent: true, Flags: []imap.Flag{imap.FlagDeleted}}, nil).Close(); err != nil {
 		return fmt.Errorf("%s: delete %q uid %d: %w", x.name, folder, uid, err)
 	}
-	if err := x.c.UIDExpunge(set).Close(); err != nil {
+	if err := x.cmd().UIDExpunge(set).Close(); err != nil {
 		return fmt.Errorf("%s: expunge %q uid %d: %w", x.name, folder, uid, err)
 	}
 	return nil
@@ -237,7 +271,7 @@ func (x *Conn) Move(folder string, uid uint32, to string) error {
 	if err := x.sel(folder, false); err != nil {
 		return err
 	}
-	if _, err := x.c.Move(imap.UIDSetNum(imap.UID(uid)), to).Wait(); err != nil {
+	if _, err := x.cmd().Move(imap.UIDSetNum(imap.UID(uid)), to).Wait(); err != nil {
 		return fmt.Errorf("%s: move %q uid %d to %q: %w", x.name, folder, uid, to, err)
 	}
 	return nil
@@ -248,7 +282,7 @@ func (x *Conn) Copy(folder string, uid uint32, to string) error {
 	if err := x.sel(folder, true); err != nil {
 		return err
 	}
-	if _, err := x.c.Copy(imap.UIDSetNum(imap.UID(uid)), to).Wait(); err != nil {
+	if _, err := x.cmd().Copy(imap.UIDSetNum(imap.UID(uid)), to).Wait(); err != nil {
 		return fmt.Errorf("%s: copy %q uid %d to %q: %w", x.name, folder, uid, to, err)
 	}
 	return nil
@@ -270,7 +304,7 @@ func (x *Conn) SetFlags(folder string, uid uint32, add, del []string) error {
 		for _, f := range op.flags {
 			fl = append(fl, imap.Flag(f))
 		}
-		if err := x.c.Store(imap.UIDSetNum(imap.UID(uid)), &imap.StoreFlags{Op: op.op, Silent: true, Flags: fl}, nil).Close(); err != nil {
+		if err := x.cmd().Store(imap.UIDSetNum(imap.UID(uid)), &imap.StoreFlags{Op: op.op, Silent: true, Flags: fl}, nil).Close(); err != nil {
 			return fmt.Errorf("%s: flags on %q uid %d: %w", x.name, folder, uid, err)
 		}
 	}

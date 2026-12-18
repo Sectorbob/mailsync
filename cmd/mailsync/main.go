@@ -51,6 +51,9 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	if cmd == "run" || cmd == "once" {
+		keepLogs(c.DataDir)
+	}
 
 	switch cmd {
 	case "plan":

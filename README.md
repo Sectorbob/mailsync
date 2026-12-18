@@ -50,6 +50,15 @@ they last agreed on (the state):
   `HTTPS_PROXY`.
 - State is written atomically; a failed action leaves that message's state as it was, so the
   next pass tries again.
+- **Pacing** (`requests_per_minute`, per server, optional): every IMAP command is spaced out to
+  stay under the server's own limit. Stalwart refuses an account's requests past 2,000 a minute
+  (`[LIMIT]`) and then drops the connection; a copy takes about three requests at home. A
+  refusal or a lost connection stops the pass at once, keeping what it did: the next pass
+  carries on.
+- **Logs that outlive the container:** `run` and `once` also write their log to
+  `<data_dir>/mailsync.log` (moved to `mailsync.log.1` past 5 MB) and a crash's report to
+  `<data_dir>/crash.log`, so a container recreated (a release rolled back) doesn't take them
+  with it.
 
 ## Using it
 

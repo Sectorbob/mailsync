@@ -24,6 +24,9 @@ type Server struct {
 	Addr         string `json:"addr"`          // host:port, plain IMAP (inside the Pi)
 	User         string `json:"user"`          // login
 	PasswordFile string `json:"password_file"` // a file holding the password (first line)
+	// RequestsPerMinute, optional, paces every command to at most this many a minute, under the
+	// server's own limit (Stalwart: 2,000; past it, it refuses and drops the connection)
+	RequestsPerMinute int `json:"requests_per_minute,omitempty"`
 }
 
 // Config is mailsync's configuration file (JSON).
@@ -98,6 +101,9 @@ func (c *Config) check() error {
 	}
 	if strings.HasPrefix(c.HomeTrash, c.HomePrefix) {
 		return fmt.Errorf("config: home_trash %q must be outside home_prefix", c.HomeTrash)
+	}
+	if c.Provider.RequestsPerMinute < 0 || c.Home.RequestsPerMinute < 0 {
+		return fmt.Errorf("config: requests_per_minute can't be negative")
 	}
 	switch c.Mode {
 	case Plan, Pull, Full:

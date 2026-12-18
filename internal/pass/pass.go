@@ -76,12 +76,12 @@ func Run(c *Config, m Mode, printPlan bool) (Result, error) {
 		return res, err
 	}
 
-	prov, err := imapx.Dial("provider", c.Provider.Addr, c.Provider.User, ppw)
+	prov, err := imapx.Dial("provider", c.Provider.Addr, c.Provider.User, ppw, c.Provider.RequestsPerMinute)
 	if err != nil {
 		return res, err
 	}
 	defer prov.Close()
-	home, err := imapx.Dial("home", c.Home.Addr, c.Home.User, hpw)
+	home, err := imapx.Dial("home", c.Home.Addr, c.Home.User, hpw, c.Home.RequestsPerMinute)
 	if err != nil {
 		return res, err
 	}
@@ -215,7 +215,16 @@ func Run(c *Config, m Mode, printPlan bool) (Result, error) {
 				}
 				continue
 			}
-			if rec != nil || len(hView[id]) > 0 {
+			if rec != nil {
+				continue
+			}
+			if len(hView[id]) > 0 {
+				// At home without a record: its copy went in, and the pass stopped before the record
+				// was kept (a connection lost). Kept now as the unplaced copy it is.
+				flags := slices.DeleteFunc(slices.Clone(l.Flags), func(f string) bool { return !slices.Contains(engine.SyncedFlags, f) })
+				slices.Sort(flags)
+				decisions[id] = engine.Decision{Record: &engine.Record{Folders: []string{c.UnplacedHome}, Flags: flags}}
+				sorted = append(sorted, id)
 				continue
 			}
 			flags := slices.DeleteFunc(slices.Clone(l.Flags), func(f string) bool { return !slices.Contains(engine.SyncedFlags, f) })
@@ -294,6 +303,14 @@ func Run(c *Config, m Mode, printPlan bool) (Result, error) {
 			if err := ap.apply(a); err != nil {
 				log.Printf("FAILED %s: %v", describe(a), err)
 				res.Failed++
+				if imapx.ConnLost(err) {
+					// Everything after this would fail too: stop, keep what's done; the next pass
+					// carries on from here
+					if serr := st.Save(c.DataDir); serr != nil {
+						log.Printf("state: %v", serr)
+					}
+					return res, fmt.Errorf("pass stopped after %d of %d messages, the connection is lost (the next pass carries on): %w", n, len(sorted), err)
+				}
 				if ue := (*unencryptedError)(nil); errors.As(err, &ue) {
 					// Stop everything: nothing more goes home until the key is fixed.
 					notify(c, "mailsync stopped: mail stored unencrypted", ue.Error())
