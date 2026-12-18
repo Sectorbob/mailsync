@@ -61,7 +61,8 @@ they last agreed on (the state):
 - **Logs that outlive the container:** `run` and `once` also write their log to
   `<data_dir>/mailsync.log` (moved to `mailsync.log.1` past 5 MB) and a crash's report to
   `<data_dir>/crash.log`, so a container recreated (a release rolled back) doesn't take them
-  with it.
+  with it. A pass with 500 copies home or more (a first pass) logs its progress every 500:
+  `progress: copy-home 1500 of 30432 (4%), up to 2009-03-14` (the arrival date reached).
 
 ## Other providers (Gmail)
 

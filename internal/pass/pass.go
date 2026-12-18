@@ -352,6 +352,7 @@ func Run(c *Config, m Mode, printPlan bool) (Result, error) {
 	}
 
 	ap := applier{c: c, prov: prov, home: home, journal: journal}
+	pr := newProgress(decisions, sorted)
 	for n, id := range sorted {
 		// Save now and then: a long first pass interrupted keeps what it did.
 		if n > 0 && n%200 == 0 {
@@ -395,6 +396,9 @@ func Run(c *Config, m Mode, printPlan bool) (Result, error) {
 				break // the rest of this message waits for the next pass
 			}
 			res.Actions[a.Kind]++
+			if a.Kind == engine.CopyHome {
+				pr.copied(dated[id])
+			}
 		}
 		switch {
 		case !ok: // keep the old record: the next pass sees the same difference and tries again
