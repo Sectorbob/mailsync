@@ -50,7 +50,7 @@ func main() {
 
 	switch cmd {
 	case "plan":
-		res, err := pass.Run(c, pass.Plan)
+		res, err := pass.Run(c, pass.Plan, true)
 		fmt.Println(res)
 		if err != nil {
 			log.Fatal(err)
@@ -59,7 +59,7 @@ func main() {
 		fs := flag.NewFlagSet("once", flag.ExitOnError)
 		mode := fs.String("mode", string(c.Mode), "plan, pull or full")
 		fs.Parse(args)
-		res, err := pass.Run(c, pass.Mode(*mode))
+		res, err := pass.Run(c, pass.Mode(*mode), false)
 		log.Print(res)
 		if err != nil {
 			log.Fatal(err)
@@ -70,7 +70,7 @@ func main() {
 		stop := make(chan os.Signal, 1)
 		signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 		for {
-			res, err := pass.Run(c, c.Mode)
+			res, err := pass.Run(c, c.Mode, false)
 			if err != nil {
 				log.Printf("pass: %v", err)
 			}

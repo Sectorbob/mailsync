@@ -55,9 +55,9 @@ func (r Result) String() string {
 	return s
 }
 
-// Run does one pass in mode m (the config's mode unless overridden). In Plan mode it prints
-// each action and writes nothing.
-func Run(c *Config, m Mode) (Result, error) {
+// Run does one pass in mode m (the config's mode unless overridden). In Plan mode it writes
+// nothing, and prints each action if printPlan (the plan command; the service only logs counts).
+func Run(c *Config, m Mode, printPlan bool) (Result, error) {
 	res := Result{Mode: m, Actions: map[engine.Kind]int{}}
 	ppw, err := password(c.Provider.PasswordFile)
 	if err != nil {
@@ -167,7 +167,9 @@ func Run(c *Config, m Mode) (Result, error) {
 		for _, id := range sorted {
 			for _, a := range decisions[id].Actions {
 				res.Actions[a.Kind]++
-				fmt.Println(describe(a))
+				if printPlan {
+					fmt.Println(describe(a))
+				}
 			}
 		}
 		return res, nil
@@ -197,7 +199,13 @@ func Run(c *Config, m Mode) (Result, error) {
 	}
 
 	ap := applier{c: c, prov: prov, home: home, journal: journal}
-	for _, id := range sorted {
+	for n, id := range sorted {
+		// Save now and then: a long first pass interrupted keeps what it did.
+		if n > 0 && n%200 == 0 {
+			if err := st.Save(c.DataDir); err != nil {
+				return res, err
+			}
+		}
 		d := decisions[id]
 		ok, heldBack := true, false
 		for _, a := range d.Actions {
