@@ -70,3 +70,7 @@ Actions (`.github/workflows/build.yml`), running as uid 8145 with `/data` for it
 Stalwart server with a second account standing in for Bridge: copy home, encrypted check
 (and its failure), moves both ways, flags, home delete to provider Trash, breaker, approve,
 journal, undo.
+
+## License
+
+MIT (`LICENSE`).
