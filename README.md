@@ -89,6 +89,31 @@ Gmail needs an app password (Google account, 2-Step Verification on). Run Gmail 
 mode: `full` mode's rules haven't been worked out for labels yet (a message in two folders
 isn't moved at the provider; a home move into the archive folder isn't an archive at Gmail).
 
+## A unified inbox (`mailsync view`)
+
+One folder at home holding every inbox: `INBOX`, `Proton/INBOX`, `Gmail/INBOX` in **All
+Inboxes**. The same message, in two folders (Stalwart keeps one copy): read, starred and
+answered are the same in both. What you do to a message in the view is done in its own folder,
+so the syncs carry it on to the provider:
+
+| In the view (your mail app) | What `mailsync view` does |
+|---|---|
+| New mail in a source | Adds it to the view |
+| Archived (moved into `archive`) | Moves it into its source's own archive (`Proton/Archive`), if the source names one |
+| Deleted (moved to the trash), or moved elsewhere | Takes it out of its source: it's only where you put it |
+| Removed from the view only (expunged there) | Keeps it out of the view; it stays in its source |
+| Gone from its source (moved there, or by a sync) | Takes it out of the view |
+| Put into the view by hand | Nothing |
+
+It needs a server where one message can be in several folders, and JMAP (RFC 8621), which
+names a message the same wherever it is: Stalwart. Its own config (`mailsync.view.example.json`)
+and data folder, its own container: `mailsync -config view.json view run` (a pass every
+`interval`, default 1m; `view plan` shows the next pass, `view once` makes one). It changes
+only home folders, through the app password the syncs use. **Breaker:** more than `breaker`
+(default 200) messages taken out of their sources in one pass: none are, and an alert says so.
+It remembers the view folder's id: a view folder recreated starts over, rather than taking
+every message for removed from it.
+
 ## Using it
 
 ```

@@ -238,3 +238,6 @@ func password(file string) (string, error) {
 	}
 	return pw, nil
 }
+
+// Secret reads a password-like file's first line (for the view, which shares the format).
+func Secret(file string) (string, error) { return password(file) }

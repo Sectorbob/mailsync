@@ -9,6 +9,7 @@
 //	mailsync [-config FILE] undo -since D [-dry]   reverse provider changes made in the last D
 //	mailsync [-config FILE] journal [-since D]     list provider changes made
 //	mailsync [-config FILE] notify-test       send a test alert to the ntfy topic
+//	mailsync [-config FILE] view plan|once|run   a unified inbox (internal/view): its own config
 //	mailsync version
 package main
 
@@ -35,7 +36,7 @@ func main() {
 	log.SetFlags(log.LstdFlags | log.LUTC)
 	config := flag.String("config", "/config/mailsync.json", "configuration file")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: mailsync [-config FILE] plan|once|run|approve N|undo -since D|journal|notify-test|version")
+		fmt.Fprintln(os.Stderr, "usage: mailsync [-config FILE] plan|once|run|approve N|undo -since D|journal|notify-test|view plan|once|run|version")
 	}
 	flag.Parse()
 	if flag.NArg() < 1 {
@@ -45,6 +46,10 @@ func main() {
 	cmd, args := flag.Arg(0), flag.Args()[1:]
 	if cmd == "version" {
 		fmt.Println("mailsync", version)
+		return
+	}
+	if cmd == "view" {
+		runView(*config, args)
 		return
 	}
 	c, err := pass.Load(*config)
