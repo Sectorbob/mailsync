@@ -1,0 +1,22 @@
+{
+  "name": "home",
+  "jmap": "http://home-mail:8080",
+  "user": "you@example.org",
+  "password_file": "/secrets/stalwart-sync",
+  "filters": [
+    {"folder": "INBOX", "script": "examples/rules/home.sieve"},
+    {"folder": "Proton/INBOX", "script": "examples/rules/proton.sieve", "root": "Proton/"}
+  ],
+  "view": {
+    "folder": "All Inboxes",
+    "archive": "Archive",
+    "sources": [
+      {"folder": "INBOX"},
+      {"folder": "Proton/INBOX", "archive": "Proton/Archive"},
+      {"folder": "Gmail/INBOX", "archive": "Gmail/[Gmail]/Archive"}
+    ]
+  },
+  "interval": "1m",
+  "breaker": 200,
+  "data_dir": "/data"
+}

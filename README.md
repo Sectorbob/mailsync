@@ -89,14 +89,52 @@ Gmail needs an app password (Google account, 2-Step Verification on). Run Gmail 
 mode: `full` mode's rules haven't been worked out for labels yet (a message in two folders
 isn't moved at the provider; a home move into the archive folder isn't an archive at Gmail).
 
-## A unified inbox (`mailsync view`)
+## Home: filters and a unified inbox (`mailsync home`)
+
+A service that works on the home server's folders only, over Stalwart's JMAP, a pass a minute
+(`mailsync -config home.json home run`; `mailsync.home.example.json`). Each pass runs the
+**filters** on new mail first, then keeps the **view** in step, so mail a rule files away never
+shows in the view. A provider sees what they change only through its sync (in `full` mode).
+
+### Filters: your rules, in Sieve
+
+Each filter is a folder and a [Sieve](https://datatracker.ietf.org/doc/html/rfc5228) script,
+run on every message new in that folder (`examples/rules/proton.sieve`):
+
+```sieve
+require ["fileinto", "imap4flags", "copy"];
+if header :contains "list-id" "rust-lang.org" { fileinto "Folders/rust"; stop; }
+if address :domain :is "from" "github.com" { addflag "\\Seen"; fileinto :copy "/Labels/github"; }
+if header :contains "subject" "invoice" { addflag "\\Flagged"; }
+```
+
+- **Tests:** `header`, `address`, `exists`, `size`, with `:is` `:contains` `:matches` `:regex`,
+  `allof`/`anyof`/`not`; also variables and relational. **Headers only**: with the store
+  encrypted, bodies can't be read on the server. Text headers are matched decoded (RFC 2047).
+- **Actions:** `fileinto "F"` (move), `fileinto :copy "F"` (also in F: a label), `addflag` /
+  `setflag` (`\\Seen` read, `\\Flagged` starred, or a keyword of your own), `keep`, `stop`.
+  `redirect`, `reject`, `discard` aren't done (logged): a filter never sends or deletes mail.
+- **Folder names** are under the filter's `root` (`"Proton/"`: `"Folders/rust"` is
+  `Proton/Folders/rust`), so a move stays in that account's tree, where its sync carries it to
+  the provider. `"/Name"` is from the top. A folder that doesn't exist: that message is left as
+  it is, logged. **Labels** (`:copy`) for a provider's mail: use a top-level folder
+  (`"/Labels/github"`) for now; a message in two folders of a provider's tree isn't carried to
+  the provider yet, and its sync notes it every pass.
+- **New mail only:** the first pass on a folder notes what's there and changes none of it.
+- **Try before you deploy:** `mailsync home test -folder Proton/INBOX [-script FILE|-] [-n 200]`
+  runs the folder's script (or another one) on its newest messages and shows what it would do;
+  `home check` loads the config and every script. A script that doesn't load stops the service
+  (an alert), never runs half-way.
+- **Breaker:** more than `breaker` (200) new messages moved in one pass: none are, alert.
+
+### The view: a unified inbox
 
 One folder at home holding every inbox: `INBOX`, `Proton/INBOX`, `Gmail/INBOX` in **All
 Inboxes**. The same message, in two folders (Stalwart keeps one copy): read, starred and
 answered are the same in both. What you do to a message in the view is done in its own folder,
 so the syncs carry it on to the provider:
 
-| In the view (your mail app) | What `mailsync view` does |
+| In the view (your mail app) | What `mailsync home` does |
 |---|---|
 | New mail in a source | Adds it to the view |
 | Archived (moved into `archive`) | Moves it into its source's own archive (`Proton/Archive`), if the source names one |
@@ -105,14 +143,13 @@ so the syncs carry it on to the provider:
 | Gone from its source (moved there, or by a sync) | Takes it out of the view |
 | Put into the view by hand | Nothing |
 
-It needs a server where one message can be in several folders, and JMAP (RFC 8621), which
-names a message the same wherever it is: Stalwart. Its own config (`mailsync.view.example.json`)
-and data folder, its own container: `mailsync -config view.json view run` (a pass every
-`interval`, default 1m; `view plan` shows the next pass, `view once` makes one). It changes
-only home folders, through the app password the syncs use. **Breaker:** more than `breaker`
-(default 200) messages taken out of their sources in one pass: none are, and an alert says so.
-It remembers the view folder's id: a view folder recreated starts over, rather than taking
-every message for removed from it.
+It remembers the view folder's id: a view folder recreated starts over, rather than taking every
+message for removed from it. Its own breaker: more than `breaker` messages taken out of their
+sources in one pass, none are.
+
+It needs a server where one message can be in several folders, and JMAP (RFC 8621), which names
+a message the same wherever it is: Stalwart. `home plan` shows the next pass (its view part
+without the filters' changes, which it doesn't make).
 
 ## Using it
 

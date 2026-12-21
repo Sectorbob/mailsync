@@ -1,4 +1,4 @@
-package view
+package home
 
 import (
 	"bytes"
@@ -262,8 +262,9 @@ func (c *client) describe(ids []string) (map[string]string, error) {
 	return out, nil
 }
 
-// patch: per email, mailboxes to add (true) and remove (false). Returns the emails refused.
-func (c *client) patch(changes map[string]map[string]bool) (map[string]string, error) {
+// patch applies JMAP patches (path -> value: "mailboxIds/X": true or nil, "keywords/$seen":
+// true), per email. Returns the emails refused, and why.
+func (c *client) patch(changes map[string]map[string]any) (map[string]string, error) {
 	ids := make([]string, 0, len(changes))
 	for id := range changes {
 		ids = append(ids, id)
@@ -276,15 +277,7 @@ func (c *client) patch(changes map[string]map[string]bool) (map[string]string, e
 	for i := 0; i < len(ids); i += c.maxSet {
 		upd := map[string]any{}
 		for _, id := range ids[i:min(i+c.maxSet, len(ids))] {
-			p := map[string]any{}
-			for mb, add := range changes[id] {
-				if add {
-					p["mailboxIds/"+mb] = true
-				} else {
-					p["mailboxIds/"+mb] = nil
-				}
-			}
-			upd[id] = p
+			upd[id] = changes[id]
 		}
 		r := &res{}
 		results = append(results, r)
@@ -300,4 +293,71 @@ func (c *client) patch(changes map[string]map[string]bool) (map[string]string, e
 		}
 	}
 	return refused, nil
+}
+
+// header is one email's headers (raw fields), size, and a line naming it for the log.
+type header struct {
+	fields [][2]string
+	size   int
+	about  string
+}
+
+// headers: the headers of emails, for the filters.
+func (c *client) headers(ids []string) (map[string]header, error) {
+	out := map[string]header{}
+	type res struct {
+		List []struct {
+			ID      string `json:"id"`
+			Size    int    `json:"size"`
+			Headers []struct {
+				Name  string `json:"name"`
+				Value string `json:"value"`
+			} `json:"headers"`
+			Subject    string `json:"subject"`
+			ReceivedAt string `json:"receivedAt"`
+			From       []struct {
+				Email string `json:"email"`
+			} `json:"from"`
+		} `json:"list"`
+	}
+	var calls []call
+	var results []*res
+	for i := 0; i < len(ids); i += c.maxGet {
+		r := &res{}
+		results = append(results, r)
+		calls = append(calls, call{"Email/get", map[string]any{"ids": ids[i:min(i+c.maxGet, len(ids))],
+			"properties": []string{"headers", "size", "subject", "receivedAt", "from"}}, r})
+	}
+	if err := c.do(calls...); err != nil {
+		return nil, err
+	}
+	for _, r := range results {
+		for _, e := range r.List {
+			h := header{size: e.Size}
+			for _, f := range e.Headers {
+				h.fields = append(h.fields, [2]string{f.Name, f.Value})
+			}
+			from := ""
+			if len(e.From) > 0 {
+				from = e.From[0].Email
+			}
+			subj := e.Subject
+			if len([]rune(subj)) > 60 {
+				subj = string([]rune(subj)[:60]) + "…"
+			}
+			h.about = fmt.Sprintf("%.10s  %s  %q", e.ReceivedAt, from, subj)
+			out[e.ID] = h
+		}
+	}
+	return out, nil
+}
+
+// latest: the ids of a mailbox's newest n emails, newest first.
+func (c *client) latest(id string, n int) ([]string, error) {
+	var r struct {
+		IDs []string `json:"ids"`
+	}
+	err := c.do(call{"Email/query", map[string]any{"filter": map[string]any{"inMailbox": id},
+		"sort": []map[string]any{{"property": "receivedAt", "isAscending": false}}, "limit": n}, &r})
+	return r.IDs, err
 }
